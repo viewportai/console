@@ -1,0 +1,25 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+# Until @viewportai/daemon, @viewportai/hitl and @viewportai/core are published, their repos are checked out where
+# packages/console/package.json links them, as in local development.
+jobs:
+  ts:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["22.13", 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.node }}" }
+      - run: corepack enable
+      - run: make setup
+      - run: make check

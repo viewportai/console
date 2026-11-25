@@ -4,3 +4,4 @@ coverage/
 .viewport/
 *.log
 .DS_Store
+*.tsbuildinfo

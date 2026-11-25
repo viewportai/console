@@ -1,0 +1,81 @@
+{
+  "name": "@viewportai/console",
+  "version": "0.0.0",
+  "description": "A local, self-hostable control plane for agents you run yourself: pair daemons, watch sessions live, answer every approval from one inbox, browse eval runs and receipt chains.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/viewportai/console.git",
+    "directory": "packages/console"
+  },
+  "bugs": {
+    "url": "https://github.com/viewportai/console/issues",
+    "email": "hello@getviewport.com"
+  },
+  "author": "Viewport <hello@getviewport.com>",
+  "homepage": "https://docs.getviewport.com/console",
+  "keywords": ["agents", "control-plane", "approvals", "human-in-the-loop", "daemon", "receipts", "evals"],
+  "files": ["dist", "README.md", "LICENSE"],
+  "bin": {
+    "viewport-console": "./dist/cli/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./testing/vitest": {
+      "types": "./dist/testing/vitest.d.ts",
+      "default": "./dist/testing/vitest.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@viewportai/core": "link:../../../core/ts",
+    "@viewportai/daemon": "link:../../../_work/m5/daemon",
+    "@viewportai/hitl": "link:../../../hitl/ts",
+    "hono": "^4.13.22",
+    "jose": "^6.2.18",
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "^2.1.2"
+  },
+  "peerDependencies": {
+    "vitest": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "^22.20.7",
+    "@types/ws": "8.18.2",
+    "@vitest/coverage-v8": "5.1.2",
+    "publint": "0.3.25",
+    "tsup": "9.0.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

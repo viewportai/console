@@ -1,0 +1,153 @@
+import fs from "node:fs";
+import path from "node:path";
+import { ConsoleError } from "../errors.js";
+import {
+  createKeyIdentity,
+  type IdentityRecord,
+  type KeyIdentity,
+  parseKeyIdentity,
+  peerIdOf,
+  serializeKeyIdentity,
+} from "../pairing/keys.js";
+import { readPrivateFile } from "./home.js";
+import type { SecretBox } from "./secrets.js";
+
+/** Console's identity: its X25519 key pair and the `peer_id` daemons know it by (DESIGN 4.1). */
+export interface ConsoleIdentity extends KeyIdentity {
+  readonly peerId: string;
+}
+
+/** Where the identity's private key lives. */
+export interface IdentityVault {
+  readonly kind: "keychain" | "file" | "memory";
+  load(): Promise<IdentityRecord | undefined>;
+  /** Store a new record. Never replaces an existing one (a racing creator reads the winner's). */
+  create(record: IdentityRecord): Promise<void>;
+  /** Replace the record (identity rotate). */
+  replace(record: IdentityRecord): Promise<void>;
+}
+
+async function withPeerId(identity: KeyIdentity): Promise<ConsoleIdentity> {
+  return Object.assign(identity, { peerId: await peerIdOf(identity.publicKey) }) as ConsoleIdentity;
+}
+
+/** Load the identity from `vault`, creating it on first start. */
+export async function loadOrCreateIdentity(vault: IdentityVault): Promise<ConsoleIdentity> {
+  const existing = await vault.load();
+  if (existing) return withPeerId(await parse(existing));
+  await vault.create(await serializeKeyIdentity(await createKeyIdentity()));
+  const created = await vault.load();
+  if (!created) throw new ConsoleError("console.identity_invalid", "The identity was created but cannot be read back.");
+  return withPeerId(await parse(created));
+}
+
+/** A new identity replaces the old one (every daemon must be paired again). */
+export async function rotateIdentity(vault: IdentityVault): Promise<ConsoleIdentity> {
+  const identity = await createKeyIdentity();
+  await vault.replace(await serializeKeyIdentity(identity));
+  return withPeerId(identity);
+}
+
+async function parse(record: IdentityRecord): Promise<KeyIdentity> {
+  try {
+    return await parseKeyIdentity(record);
+  } catch (cause) {
+    throw new ConsoleError("console.identity_invalid", "Console's identity record is invalid.", { cause });
+  }
+}
+
+/** In memory, for tests and embedded Consoles without a home. */
+export function memoryVault(): IdentityVault {
+  let record: IdentityRecord | undefined;
+  return {
+    kind: "memory",
+    load: async () => record,
+    create: async (r) => {
+      record ??= r;
+    },
+    replace: async (r) => {
+      record = r;
+    },
+  };
+}
+
+/**
+ * `home/identity.json`: 0600, created without ever replacing an existing file, refused when group or world
+ * readable (wire 5.1 rules). The private key is sealed under the encryption key when one is set.
+ */
+export function fileVault(home: string, box: SecretBox): IdentityVault {
+  const file = path.join(home, "identity.json");
+  const context = "viewport.console/v1 identity";
+  const encode = async (r: IdentityRecord): Promise<string> =>
+    `${JSON.stringify(box.encrypted ? { v: 1, public_key_b64: r.public_key_b64, private_key_sealed: await box.seal(r.private_key_b64, context) } : r)}\n`;
+  const write = (content: string, flag: "wx" | "w") => {
+    const temp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, content, { mode: 0o600, flag: "w" });
+    try {
+      if (flag === "wx") fs.linkSync(temp, file);
+      else fs.renameSync(temp, file);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  };
+  return {
+    kind: "file",
+    async load() {
+      const text = readPrivateFile(file);
+      if (text === undefined) return undefined;
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (typeof raw.private_key_sealed === "string") {
+        return {
+          v: 1,
+          public_key_b64: String(raw.public_key_b64),
+          private_key_b64: await box.open(raw.private_key_sealed, context),
+        };
+      }
+      return raw as unknown as IdentityRecord;
+    },
+    async create(r) {
+      write(await encode(r), "wx");
+    },
+    async replace(r) {
+      write(await encode(r), "w");
+    },
+  };
+}
+
+/** The slice of `@napi-rs/keyring` the vault uses. */
+interface KeyringEntry {
+  getPassword(): Promise<string | null | undefined>;
+  setPassword(password: string): Promise<void>;
+}
+
+/**
+ * The OS keychain through the optional `@napi-rs/keyring` (macOS Keychain, Secret Service on Linux). Resolves
+ * `undefined` when the module or a keychain is not available, so callers fall back to the file vault.
+ */
+export async function keychainVault(home: string): Promise<IdentityVault | undefined> {
+  let entry: KeyringEntry;
+  try {
+    const keyring = (await import("@napi-rs/keyring")) as unknown as {
+      AsyncEntry: new (service: string, account: string) => KeyringEntry;
+    };
+    entry = new keyring.AsyncEntry("viewport-console", path.resolve(home));
+    await entry.getPassword();
+  } catch {
+    return undefined;
+  }
+  return {
+    kind: "keychain",
+    async load() {
+      const text = await entry.getPassword();
+      return text ? (JSON.parse(text) as IdentityRecord) : undefined;
+    },
+    async create(r) {
+      if (!(await entry.getPassword())) await entry.setPassword(JSON.stringify(r));
+    },
+    async replace(r) {
+      await entry.setPassword(JSON.stringify(r));
+    },
+  };
+}
