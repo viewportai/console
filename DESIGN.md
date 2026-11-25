@@ -527,7 +527,10 @@ Truncated events (approved additive amendment): a `tool_call` whose `args` or `r
 `content`, would push the event past 48 KiB arrives truncated (daemon `a03edfe`, wire 3.7 "Large events"): fields
 shorten in the order content, result, args; strings keep a code-point prefix, `args` becomes `{}`, a non-string
 `result` becomes `null`; the event carries `truncated: true` and `truncated_digests: { content?, result?, args? }`
-(sha256 over the JCS of the original field). Push and `session.events` give identical events. Every view renders it as a labeled "Truncated" chip with the size, the digest (copyable)
+(sha256 over the JCS of the original field). Since `01e0083` this covers every event type except `output`: other
+strings (for example `error.message`, `reason`, `tool_name`) are cut to 1024 code points, leftover objects under
+`args`, `result`, `error.details` and `action.args` become `{}` or `[]`, and `truncated_digests` keys are dotted
+paths (`"error.message"`). Push and `session.events` give identical events. Every view renders it as a labeled "Truncated" chip with the size, the digest (copyable)
 and the kept prefix; the trajectory export keeps the markers. Fetching the full value is v1.1. Truncated values are
 never shown as if complete.
 
@@ -596,6 +599,14 @@ person, sent only to daemons where the admin enabled it, since the daemon sees i
 Every answer carries `action_digest` (required by the daemon for truncated actions). A retry counts as the same
 answer only if every field matches, `actor` included (wire 3.3), which the outbox guarantees by resending the
 exact bytes.
+
+Size limits on `SessionInfo` (wire 3.6, daemon `01e0083`): a `SessionInfo` is at most 24 KiB, so
+`pending_approvals` holds only the 8 oldest, plus `pending_approvals_count` when there are more, and entry args over
+2 KiB of JCS arrive as `{}` with `args_truncated` (same digest). Console therefore treats `SessionInfo` as a summary:
+when `pending_approvals_count` exceeds the entries shown, it reads that session's `approval_requested` events
+(`session.events`, or a short subscription) to list every open approval, and it always fetches truncated args with
+`approval.get` before an item can be answered. `reason`, `name`, `cwd` and `error.message` may be cut to 1024 code
+points and `attributes` dropped (`attributes_truncated: true`); the UI marks both.
 
 Large actions: when the args' JCS encoding exceeds 16 KiB the daemon sends `args: {}` with `args_truncated: true`.
 Console fetches the full action with `approval.get` (32 KiB chunks), joins and parses it, and checks it against
@@ -730,7 +741,7 @@ locally, off under `CI=true` unless `--results`. Per invocation:
 <run_id>/cases/<case_id>/verdict.json              evals/verdict/v1
 <run_id>/cases/<case_id>/attempt-<n>.trajectory.jsonl   trajectory/v1 JSONL, streams while running
 <run_id>/cases/<case_id>/attempt-<n>.world.json    evals/world/v1: { worlds: { <name>: { before, after, changes[] } } }
-<run_id>/cases/<case_id>/attempt-<n>.invariants.json evals/invariants/v1: { results: [{ name, passed, message, event_ids, step?, turn? }] }
+<run_id>/cases/<case_id>/attempt-<n>.invariants.json evals/invariants/v1: { results: [{ name, passed, message, event positions, step?, turn? }] }
 <run_id>/cases/<case_id>/attempt-<n>.diff.json     evals/trajectory_diff/v1: steps same|changed|added|removed, deltas
 ```
 
@@ -741,6 +752,13 @@ locally, off under `CI=true` unless `--results`. Per invocation:
   appear as `invariants.<name>` assertions in the verdict. UI label: "Invariants".
 - Atomic writes, JSONL appends, readers ignore unknown fields. Python and TS write byte-identical files except
   timing fields.
+- Result files reference events by their **position** in the attempt trajectory (0-based index into the
+  trajectory's events), not by `event_ids`: ids are random per run and would break TS/Python byte identity.
+- `verdict.json` has no timing fields; durations live in the indexes and trajectories.
+- `viewport-evals ui` serves results under `/results/` and the bundle everywhere else.
+- Schemas: `evals/spec/schemas/evals/{run,index,world,invariants,trajectory_diff}/v1.json`. `diff.json` has a schema but
+  is not written yet (trace-to-test in progress). Reference output: `_work/evals-results-sample/` (one TS and one
+  Python run in one index, 5 cases each). Writers: evals `be508bc`, `c43eea1`, `43662de`.
 
 ### 7.2 The directory is the API (evals/DESIGN.md 20.10)
 
