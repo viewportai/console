@@ -1,0 +1,11 @@
+name: release
+# Manual only until the owner approves releases (leads-brief). Nothing is published from here yet.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Releases are not enabled for @viewportai/console yet."

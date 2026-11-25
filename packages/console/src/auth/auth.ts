@@ -195,10 +195,12 @@ export class Auth {
         "This sign-in link is used or expired. Run `viewport-console open`.",
       );
     const user = this.user(LOCAL_USER) ?? this.upsertUser(LOCAL_USER, "admin", null, "local");
-    return { session: await this.#newSession(user.id), user };
+    return { session: await this.createSession(user.id), user };
   }
 
-  async #newSession(userId: string): Promise<string> {
+  /** A bearer session for an existing user (local sign-in, and `createTestConsole().as()`). */
+  async createSession(userId: string): Promise<string> {
+    if (!this.user(userId)) throw new ConsoleError("console.not_found", `No user ${userId}.`);
     const session = `vcs_${randomSecret()}`;
     const now = this.#now();
     this.db.run(

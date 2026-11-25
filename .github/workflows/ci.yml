@@ -8,18 +8,45 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-# Until @viewportai/daemon, @viewportai/hitl and @viewportai/core are published, their repos are checked out where
-# packages/console/package.json links them, as in local development.
+# Until @viewportai/core, @viewportai/daemon, @viewportai/hitl and @viewportai/evals-viewer are published, the
+# sibling repos are checked out inside the workspace at the paths packages/console/package.json links
+# (leads-brief "CI layout"). Cross-repo read access needs deploy keys the owner has not set up yet: the secret names
+# below (CORE_DEPLOY_KEY, DAEMON_DEPLOY_KEY, HITL_DEPLOY_KEY, EVALS_DEPLOY_KEY) are placeholders until then.
 jobs:
   ts:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: ["22.13", 24]
+        node: ["22.13", "24"]
     steps:
       - uses: actions/checkout@v4
+        with: { path: console }
+      - uses: actions/checkout@v4
+        with: { repository: viewportai/core, path: core, ssh-key: "${{ secrets.CORE_DEPLOY_KEY }}" }
+      - uses: actions/checkout@v4
+        with: { repository: viewportai/hitl, path: hitl, ssh-key: "${{ secrets.HITL_DEPLOY_KEY }}" }
+      - uses: actions/checkout@v4
+        with:
+          repository: viewportai/daemon
+          ref: m5/refactor
+          path: _work/m5/daemon
+          ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
+      - uses: actions/checkout@v4
+        with: { repository: viewportai/evals, path: evals, ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}" }
       - uses: actions/setup-node@v4
-        with: { node-version: "${{ matrix.node }}" }
+        with:
+          node-version: "${{ matrix.node }}"
+          cache: pnpm
+          cache-dependency-path: console/pnpm-lock.yaml
       - run: corepack enable
+      # The linked packages are built from source before Console uses their dist.
+      - run: corepack pnpm install && corepack pnpm run build
+        working-directory: core/ts
+      - run: corepack pnpm install && corepack pnpm run build
+        working-directory: hitl/ts
+      - run: corepack pnpm install && corepack pnpm exec tsup
+        working-directory: _work/m5/daemon
       - run: make setup
+        working-directory: console
       - run: make check
+        working-directory: console

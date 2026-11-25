@@ -605,7 +605,7 @@ export class Inbox {
     this.#sending.add(id);
     try {
       const row = this.#row(id);
-      if (!row || row.state !== "pending") return;
+      if (row?.state !== "pending") return;
       if (Date.parse(row.expires_at) <= this.o.clock.now())
         return this.#undelivered(row, {
           code: "console.source_unreachable",

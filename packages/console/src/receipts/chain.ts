@@ -80,8 +80,9 @@ function assertCanonicalText(value: unknown, path = "entry"): void {
   }
   if (typeof value === "number" && !Number.isInteger(value))
     throw new ConsoleError("console.invalid_request", `${path} is not an integer (receipts have no floats).`);
-  if (Array.isArray(value)) value.forEach((v, i) => assertCanonicalText(v, `${path}[${i}]`));
-  else if (value && typeof value === "object")
+  if (Array.isArray(value)) {
+    for (const [i, v] of value.entries()) assertCanonicalText(v, `${path}[${i}]`);
+  } else if (value && typeof value === "object")
     for (const [k, v] of Object.entries(value)) assertCanonicalText(v, `${path}.${k}`);
 }
 

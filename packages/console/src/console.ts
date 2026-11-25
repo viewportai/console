@@ -1,0 +1,375 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { JWTVerifyGetKey } from "jose";
+import { Auth, type AuthMode } from "./auth/auth.js";
+import { type Principal, tokenPrincipal } from "./auth/principal.js";
+import {
+  cloudflareAccessProof,
+  headerProof,
+  type IdentityProof,
+  type TailscaleLocalApi,
+  tailscaleProof,
+  tailscaleSocket,
+} from "./auth/proxy.js";
+import { EventCache, type EventCacheOptions, type Redactor } from "./cache/event-cache.js";
+import { type Clock, isoAt, systemClock } from "./clock.js";
+import { type ConfigFile, isLoopback, type ResolvedConfig, readConfigFile, resolveConfig } from "./config/config.js";
+import { clientNetwork } from "./daemons/client-network.js";
+import { DaemonHub } from "./daemons/hub.js";
+import { Pairing } from "./daemons/pairing.js";
+import { DaemonRegistry } from "./daemons/registry.js";
+import { SessionStore } from "./daemons/session-store.js";
+import type { DaemonNetwork } from "./daemons/transport.js";
+import { ConsoleError } from "./errors.js";
+import { type IdGenerator, ulidIds } from "./ids.js";
+import { Inbox } from "./inbox/inbox.js";
+import { ConsoleChain } from "./receipts/chain.js";
+import { createApp } from "./server/app.js";
+import { type Listening, listen } from "./server/listen.js";
+import { type Origins, originsFor } from "./server/security.js";
+import { HitlHooks } from "./sources/hitl-hooks.js";
+import { ReceiptSources } from "./sources/receipt-sources.js";
+import { type SourceInput, SourceRegistry } from "./sources/registry.js";
+import { Database } from "./store/db.js";
+import { assertSafeHome, ensureHome, HomeLock, resolveHome } from "./store/home.js";
+import {
+  type ConsoleIdentity,
+  fileVault,
+  type IdentityVault,
+  keychainVault,
+  loadOrCreateIdentity,
+  memoryVault,
+} from "./store/identity.js";
+import { type SecretBox, secretBox } from "./store/secrets.js";
+
+export interface ConsoleOptions {
+  /** Console's home. Default `~/.viewport/console` (`VIEWPORT_CONSOLE_HOME`). `false`: everything in memory. */
+  home?: string | false;
+  /** Tests only: allow a home inside the cwd or the temp dir. */
+  allowUnsafeHome?: boolean;
+  /** Inline config, merged over `home/console.yaml` (same shape). */
+  config?: ConfigFile;
+  /** Environment to read `VIEWPORT_CONSOLE_*` from. Default `process.env`. */
+  env?: Readonly<Record<string, string | undefined>>;
+  host?: string;
+  port?: number;
+  publicUrl?: string;
+  auth?: AuthMode;
+  /** How Console reaches daemons. Default: the daemon's client (Direct and Relay) and the local socket. */
+  network?: DaemonNetwork;
+  /** Where the identity key lives. Default: OS keychain when available, else `home/identity.json`. */
+  identityVault?: IdentityVault;
+  /** `VIEWPORT_CONSOLE_ENCRYPTION_KEY`: 32 bytes, base64url or hex. */
+  encryptionKey?: string;
+  cache?: EventCacheOptions;
+  /** Redaction hook for cached and forwarded events (`false`: none, not even the built-in one). */
+  redact?: Redactor | false;
+  /** Outbound HTTP (HITL replies). */
+  fetch?: typeof fetch;
+  /** Proxy-mode proof override (tests); else built from `auth` config. */
+  proof?: IdentityProof;
+  tailscale?: TailscaleLocalApi;
+  cloudflareKeys?: JWTVerifyGetKey;
+  /** The header proxy secret; default env `VIEWPORT_CONSOLE_PROXY_SECRET`. */
+  proxySecret?: string;
+  clock?: Clock;
+  ids?: IdGenerator;
+  random?: () => number;
+  /** Built web UI to serve. Default `dist/web` next to this package, when present. */
+  webRoot?: string | false;
+  logger?: { warn(message: string, fields?: Record<string, unknown>): void };
+}
+
+/** Every long-lived component, wired (DESIGN 3.2). */
+export interface ConsoleServices {
+  config: ResolvedConfig;
+  home: string | null;
+  db: Database;
+  clock: Clock;
+  ids: IdGenerator;
+  box: SecretBox;
+  identity: ConsoleIdentity;
+  identityVault: IdentityVault;
+  auth: Auth;
+  registry: DaemonRegistry;
+  sessions: SessionStore;
+  cache: EventCache;
+  hub: DaemonHub;
+  pairing: Pairing;
+  chain: ConsoleChain;
+  sources: SourceRegistry;
+  receipts: ReceiptSources;
+  inbox: Inbox;
+  hooks: HitlHooks;
+  origins: Origins;
+  webRoot: string | undefined;
+  /** Attributes library calls (`app.inbox.answer(...)` from code). */
+  system: Principal;
+}
+
+export interface ConsoleApp {
+  /** Fetch-native handler: mount it in any host (DESIGN 3.2 `Api`). */
+  fetch(request: Request, env?: unknown): Promise<Response>;
+  /** Bind the HTTP server and the live WebSocket. Refuses a non-loopback host in `local` mode. */
+  listen(options?: { host?: string; port?: number }): Promise<Listening>;
+  readonly url: string;
+  readonly identity: ConsoleIdentity;
+  readonly services: ConsoleServices;
+  sources: {
+    add(input: SourceInput): ReturnType<SourceRegistry["add"]>;
+    list: SourceRegistry["list"];
+    remove(id: string): boolean;
+    rotateSecret(id: string): ReturnType<SourceRegistry["rotateSecret"]>;
+  };
+  daemons: {
+    pair(link: string): ReturnType<Pairing["pair"]>;
+    pairLocal(): ReturnType<Pairing["pairLocal"]>;
+    preview(link: string): ReturnType<Pairing["preview"]>;
+    list(): ReturnType<DaemonHub["view"]>[];
+    remove(daemonId: string): ReturnType<Pairing["unpair"]>;
+  };
+  tokens: {
+    create(
+      name: string,
+      scopes: Parameters<Auth["createToken"]>[1],
+      tenants?: string[] | null,
+    ): ReturnType<Auth["createToken"]>;
+    list(): ReturnType<Auth["tokens"]>;
+    revoke(name: string): boolean;
+  };
+  /** A one-time sign-in link for local mode (`viewport-console open`). */
+  signInLink(): Promise<string>;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+function defaultWebRoot(): string | undefined {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const candidate of [
+    path.join(here, "web"),
+    path.join(here, "..", "dist", "web"),
+    path.join(here, "..", "..", "dist", "web"),
+  ]) {
+    if (fs.existsSync(path.join(candidate, "index.html"))) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Create a Console: what the CLI runs, what tests and examples use, what a host app can mount (DESIGN 1.3).
+ *
+ *   const app = await createConsole();
+ *   await app.sources.add({ kind: "evals", dir: ".viewport/evals/runs" });
+ *   await app.listen();
+ */
+export async function createConsole(options: ConsoleOptions = {}): Promise<ConsoleApp> {
+  const env = options.env ?? process.env;
+  const clock = options.clock ?? systemClock;
+  const ids = options.ids ?? ulidIds(clock);
+  let home: string | null = null;
+  let lock: HomeLock | undefined;
+  if (options.home !== false) {
+    home = resolveHome({ ...(options.home ? { home: options.home } : {}), env });
+    assertSafeHome(home, { allowUnsafeHome: options.allowUnsafeHome ?? false });
+    ensureHome(home);
+    lock = HomeLock.acquire(home);
+  }
+  try {
+    const file = home ? readConfigFile(home) : {};
+    const config = resolveConfig({ ...file, ...(options.config ?? {}) }, env, {
+      ...(options.host ? { host: options.host } : {}),
+      ...(options.port !== undefined ? { port: options.port } : {}),
+      ...(options.publicUrl ? { publicUrl: options.publicUrl } : {}),
+      ...(options.auth ? { authMode: options.auth } : {}),
+    });
+    const box = await secretBox(options.encryptionKey ?? env.VIEWPORT_CONSOLE_ENCRYPTION_KEY);
+    const db = Database.open(home ? path.join(home, "console.db") : ":memory:");
+    if (home)
+      for (const f of ["console.db", "console.db-wal", "console.db-shm"])
+        fs.existsSync(path.join(home, f)) && fs.chmodSync(path.join(home, f), 0o600);
+    const identityVault =
+      options.identityVault ?? (home ? ((await keychainVault(home)) ?? fileVault(home, box)) : memoryVault());
+    const identity = await loadOrCreateIdentity(identityVault);
+    const now = () => isoAt(clock.now());
+
+    const proof = options.proof ?? buildProof(config, options, env);
+    const auth = new Auth(db, clock, {
+      mode: config.auth.mode,
+      ...(proof ? { proof } : {}),
+      ...(config.auth.default_role ? { defaultRole: config.auth.default_role } : {}),
+    });
+    for (const [id, user] of Object.entries(config.users)) auth.upsertUser(id, user.role, user.tenants, "config");
+
+    const registry = new DaemonRegistry(db, box, now);
+    const sessions = new SessionStore(db, now);
+    const cache = new EventCache(db, clock, {
+      ...(options.cache ?? {}),
+      output: options.cache?.output ?? config.cache.output,
+      ...(options.redact !== undefined ? { redact: options.redact } : {}),
+    });
+    const network =
+      options.network ??
+      clientNetwork({
+        store: registry.pairedDaemonStore(() => identity.peerId),
+        ...(config.daemon.home ? { daemonHome: config.daemon.home } : {}),
+      });
+    const hub = new DaemonHub({
+      network,
+      identity,
+      registry,
+      sessions,
+      cache,
+      clock,
+      ...(options.random ? { random: options.random } : {}),
+      ...(options.logger ? { logger: options.logger } : {}),
+    });
+    const pairing = new Pairing({
+      hub,
+      registry,
+      identity,
+      ...(config.daemon.local_direct_url ? { localDirectUrl: config.daemon.local_direct_url } : {}),
+    });
+    const chain = new ConsoleChain(db, clock, ids);
+    const origins = originsFor(config.port, config.public_url);
+    const baseUrl = () =>
+      config.public_url ?? `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
+    const sources = new SourceRegistry(db, box, clock, ids, baseUrl);
+    for (const source of config.sources) await sources.add(source as SourceInput);
+    const receipts = new ReceiptSources(chain, sources);
+    const inbox = new Inbox({
+      db,
+      hub,
+      registry,
+      cache,
+      chain,
+      sources,
+      clock,
+      ids,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.random ? { random: options.random } : {}),
+      ...(options.logger ? { logger: options.logger } : {}),
+    });
+    const hooks = new HitlHooks(db, sources, inbox, clock);
+    const services: ConsoleServices = {
+      config,
+      home,
+      db,
+      clock,
+      ids,
+      box,
+      identity,
+      identityVault,
+      auth,
+      registry,
+      sessions,
+      cache,
+      hub,
+      pairing,
+      chain,
+      sources,
+      receipts,
+      inbox,
+      hooks,
+      origins,
+      webRoot: options.webRoot === false ? undefined : (options.webRoot ?? defaultWebRoot()),
+      system: tokenPrincipal("app", ["read", "control", "approve", "admin"], null),
+    };
+
+    await hub.start();
+    await pairing.resumePending();
+    await inbox.drain();
+    const app = createApp(services);
+    let listening: Listening | undefined;
+    let closed = false;
+
+    const console_: ConsoleApp = {
+      fetch: (request, envArg) => Promise.resolve(app.fetch(request, envArg)),
+      get url() {
+        return listening?.url ?? baseUrl();
+      },
+      identity,
+      services,
+      async listen(o = {}) {
+        if (listening) return listening;
+        const host = o.host ?? config.host;
+        const port = o.port ?? config.port;
+        if (config.auth.mode === "local" && !isLoopback(host))
+          throw new ConsoleError(
+            "console.config_invalid",
+            `Local mode binds loopback only; ${host} is not. Use a proxy auth mode (DESIGN 3.4).`,
+          );
+        listening = await listen(services, app, { host, port });
+        // The bound port may be ephemeral: Host and Origin checks follow it.
+        services.origins = originsFor(listening.port, config.public_url);
+        return listening;
+      },
+      sources: {
+        add: (input) => sources.add(input),
+        list: (kind) => sources.list(kind),
+        remove: (id) => sources.remove(id),
+        rotateSecret: (id) => sources.rotateSecret(id),
+      },
+      daemons: {
+        pair: (link) => pairing.pair(link),
+        pairLocal: () => pairing.pairLocal(),
+        preview: (link) => pairing.preview(link),
+        list: () => registry.list().map((r) => hub.view(r)),
+        remove: (id) => pairing.unpair(id),
+      },
+      tokens: {
+        create: (name, scopes, tenants = null) => auth.createToken(name, scopes, { tenants, createdBy: "console:app" }),
+        list: () => auth.tokens(),
+        revoke: (name) => auth.revokeToken(name),
+      },
+      async signInLink() {
+        const token = await auth.mintSignIn();
+        return `${listening?.url ?? baseUrl()}/login#t=${token}`;
+      },
+      async close() {
+        if (closed) return;
+        closed = true;
+        await listening?.close();
+        inbox.close();
+        await hub.close();
+        db.close();
+        lock?.release();
+      },
+      [Symbol.asyncDispose]() {
+        return console_.close();
+      },
+    };
+    return console_;
+  } catch (error) {
+    lock?.release();
+    throw error;
+  }
+}
+
+function buildProof(
+  config: ResolvedConfig,
+  options: ConsoleOptions,
+  env: Readonly<Record<string, string | undefined>>,
+): IdentityProof | undefined {
+  switch (config.auth.mode) {
+    case "local":
+      return undefined;
+    case "tailscale":
+      return tailscaleProof(options.tailscale ?? tailscaleSocket(config.auth.tailscale?.socket));
+    case "cloudflare-access": {
+      const cf = config.auth.cloudflare_access;
+      if (!cf) throw new ConsoleError("console.config_invalid", "auth.cloudflare_access needs team and audience.");
+      return cloudflareAccessProof({ ...cf, ...(options.cloudflareKeys ? { keys: options.cloudflareKeys } : {}) });
+    }
+    case "header": {
+      const h = config.auth.header;
+      const secret = options.proxySecret ?? env[h?.secret_env ?? "VIEWPORT_CONSOLE_PROXY_SECRET"];
+      if (!h || !secret || secret.length < 16)
+        throw new ConsoleError(
+          "console.config_invalid",
+          "auth.header needs identity_header, trusted_proxies and a proxy secret of 16+ characters in VIEWPORT_CONSOLE_PROXY_SECRET.",
+        );
+      return headerProof({ secret, trustedProxies: h.trusted_proxies, identityHeader: h.identity_header });
+    }
+  }
+}

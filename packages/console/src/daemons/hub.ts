@@ -374,7 +374,7 @@ export class DaemonHub {
     options?: RequestOptions,
   ): Promise<ResultDataOf<T>> {
     const connection = this.#connections.get(daemonId);
-    if (!connection || connection.state.status !== "online") throw offline(daemonId);
+    if (connection?.state.status !== "online") throw offline(daemonId);
     try {
       return await connection.transport.request(body, options);
     } catch (error) {

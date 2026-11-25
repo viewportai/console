@@ -1,0 +1,393 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import type { Scope } from "../auth/principal.js";
+import { ConsoleApiError, ConsoleClient } from "../client/index.js";
+import { type ConsoleApp, type ConsoleOptions, createConsole } from "../console.js";
+import { isConsoleError } from "../errors.js";
+import { formatFingerprint } from "../pairing/keys.js";
+import { readPrivateFile, resolveHome, writePrivateFile } from "../store/home.js";
+
+/** Where the CLI writes: injectable so tests capture output. */
+export interface CliIO {
+  out(line: string): void;
+  err(line: string): void;
+  env: Readonly<Record<string, string | undefined>>;
+  cwd: string;
+  /** Open a URL in the browser. */
+  open?(url: string): void;
+  /** Wait for a shutdown signal (serve). */
+  untilSignal?(): Promise<void>;
+  /** Library options merged into every createConsole (tests). */
+  consoleOptions?: Partial<ConsoleOptions>;
+}
+
+const USAGE = `viewport-console [command] [options]
+
+  (no command) | serve     run Console in the foreground (opens the browser, pairs the local daemon, adds default sources)
+  up | down | logs         run Console as a background service
+  open                     print a new sign-in link
+  pair [<link>]            pair a daemon from a link; no argument: the daemon on this machine
+  daemons [rm <id>]        list or remove paired daemons
+  sources [add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>] | rm <id>]
+  tokens [add <name> --scopes read,control | rm <name>]
+  receipts [verify | anchor]
+  identity [rotate]
+  doctor
+
+Options: --home <dir>  --host <h>  --port <p>  --no-open  --no-pair  --no-sources  --json`;
+
+interface Flags {
+  home?: string;
+  host?: string;
+  port?: string;
+  open: boolean;
+  pair: boolean;
+  sources: boolean;
+  json: boolean;
+  name?: string;
+  "reply-url"?: string;
+  scopes?: string;
+  tenants?: string;
+  force: boolean;
+}
+
+function parse(argv: string[]): { command: string[]; flags: Flags } {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      home: { type: "string" },
+      host: { type: "string" },
+      port: { type: "string" },
+      "no-open": { type: "boolean", default: false },
+      "no-pair": { type: "boolean", default: false },
+      "no-sources": { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+      name: { type: "string" },
+      "reply-url": { type: "string" },
+      scopes: { type: "string" },
+      tenants: { type: "string" },
+      force: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  if (values.help) positionals.unshift("help");
+  return {
+    command: positionals,
+    flags: {
+      ...(values.home ? { home: values.home } : {}),
+      ...(values.host ? { host: values.host } : {}),
+      ...(values.port ? { port: values.port } : {}),
+      open: !values["no-open"],
+      pair: !values["no-pair"],
+      sources: !values["no-sources"],
+      json: values.json ?? false,
+      ...(values.name ? { name: values.name } : {}),
+      ...(values["reply-url"] ? { "reply-url": values["reply-url"] } : {}),
+      ...(values.scopes ? { scopes: values.scopes } : {}),
+      ...(values.tenants ? { tenants: values.tenants } : {}),
+      force: values.force ?? false,
+    },
+  };
+}
+
+interface ServerFile {
+  url: string;
+  pid: number;
+}
+
+const CLI_SCOPES: Scope[] = ["read", "control", "admin"];
+
+/** The CLI's own token (`home/cli-token`, 0600, never `approve`, DESIGN 3.5), recreated if the database lost it. */
+async function cliToken(app: ConsoleApp, home: string): Promise<string> {
+  const file = path.join(home, "cli-token");
+  const existing = readPrivateFile(file)?.trim();
+  if (existing && (await app.services.auth.authenticate({ headers: new Headers({ authorization: `Bearer ${existing}` }), remoteAddress: undefined })))
+    return existing;
+  app.services.auth.revokeToken("cli");
+  const { token } = await app.services.auth.createToken("cli", CLI_SCOPES, { createdBy: "console:cli" });
+  fs.rmSync(file, { force: true });
+  writePrivateFile(file, `${token}\n`);
+  return token;
+}
+
+/** A client to the running server (via `home/server.json`), else to an in-process Console on the same home. */
+async function clientFor(home: string, io: CliIO): Promise<{ client: ConsoleClient; close(): Promise<void> }> {
+  const serverFile = path.join(home, "server.json");
+  const token = readPrivateFile(path.join(home, "cli-token"))?.trim();
+  if (fs.existsSync(serverFile) && token) {
+    const server = JSON.parse(fs.readFileSync(serverFile, "utf8")) as ServerFile;
+    const client = new ConsoleClient({ url: server.url, token });
+    try {
+      await client.me();
+      return { client, close: async () => {} };
+    } catch {
+      // stale server.json: fall through to in-process
+    }
+  }
+  const app = await createConsole({ home, env: io.env, ...(io.consoleOptions ?? {}) });
+  const cli = await cliToken(app, home);
+  const base = app.url;
+  const client = new ConsoleClient({
+    url: base,
+    token: cli,
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init))) as typeof fetch,
+  });
+  return { client, close: () => app.close() };
+}
+
+export async function runCli(argv: string[], io: CliIO): Promise<number> {
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse(argv);
+  } catch (error) {
+    io.err((error as Error).message);
+    io.err(USAGE);
+    return 2;
+  }
+  const { command, flags } = parsed;
+  const [verb = "serve", ...rest] = command;
+  const home = resolveHome({ ...(flags.home ? { home: flags.home } : {}), env: io.env });
+  const print = (value: unknown, human: () => void) => (flags.json ? io.out(JSON.stringify(value, null, 2)) : human());
+  try {
+    switch (verb) {
+      case "help":
+        io.out(USAGE);
+        return 0;
+      case "serve":
+        return await serve(home, flags, io);
+      case "up":
+        return up(home, flags, io);
+      case "down":
+        return down(home, io);
+      case "logs": {
+        const file = path.join(home, "console.log");
+        io.out(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "No logs yet.");
+        return 0;
+      }
+    }
+    const { client, close } = await clientFor(home, io);
+    try {
+      switch (verb) {
+        case "open": {
+          const url = await client.signInLink();
+          io.out(url);
+          if (flags.open) io.open?.(url);
+          return 0;
+        }
+        case "pair": {
+          const result = rest[0] ? await client.daemons.pair(rest[0]) : await client.daemons.pairLocal();
+          print(result, () => {
+            io.out(`Paired ${result.daemon.name ?? "daemon"}  ${result.daemon_fingerprint.join(" ")}  ${result.daemon.role}`);
+            io.out(`This Console  ${result.console_fingerprint.join(" ")}`);
+            for (const warning of result.warnings) io.err(`warning: ${warning}`);
+          });
+          return 0;
+        }
+        case "daemons": {
+          if (rest[0] === "rm" && rest[1]) {
+            const result = await client.daemons.remove(rest[1]);
+            print(result, () => io.out(result.left ? "Removed." : `Removed here. The daemon was offline; on it run: ${result.command}`));
+            return 0;
+          }
+          const daemons = await client.daemons.list();
+          print(daemons, () => {
+            if (daemons.length === 0) io.out("No paired daemons. Run `viewport-console pair`.");
+            for (const d of daemons)
+              io.out(`${d.connection.status.padEnd(9)} ${(d.name ?? "-").padEnd(16)} ${formatFingerprint(d.daemon_id)}  ${d.role}`);
+          });
+          return 0;
+        }
+        case "sources":
+          return await sources(client, rest, flags, io, print);
+        case "tokens": {
+          if (rest[0] === "add" && rest[1]) {
+            const scopes = (flags.scopes ?? "read").split(",").map((s) => s.trim()) as Scope[];
+            const result = await client.tokens.create(rest[1], scopes, flags.tenants?.split(","));
+            print(result, () => {
+              io.out(result.token);
+              io.err("Shown once. Store it now.");
+            });
+            return 0;
+          }
+          if (rest[0] === "rm" && rest[1]) {
+            await client.tokens.revoke(rest[1]);
+            io.out("Revoked.");
+            return 0;
+          }
+          const tokens = await client.tokens.list();
+          print(tokens, () => {
+            for (const t of tokens) io.out(`${String(t.name).padEnd(20)} ${(t.scopes as string[]).join(",")}`);
+          });
+          return 0;
+        }
+        case "receipts": {
+          if (rest[0] === "anchor") {
+            const anchor = await client.receipts.anchor();
+            print(anchor, () => io.out(anchor ? `${anchor.digest}  seq ${anchor.seq}  ${anchor.at}` : "The chain is empty."));
+            return 0;
+          }
+          const result = await client.receipts.verify();
+          print(result, () =>
+            io.out(
+              result.ok
+                ? `Verified ${result.count} entries, head ${result.head?.digest ?? "(empty)"}`
+                : `Broken at seq ${result.error?.seq}: ${result.error?.reason}`,
+            ),
+          );
+          return result.ok ? 0 : 1;
+        }
+        case "identity": {
+          if (rest[0] === "rotate") {
+            io.err("Rotating the identity means pairing every daemon again; stop Console and use the library API (identity rotate is v1 manual).");
+            return 2;
+          }
+          const identity = await client.identity();
+          print(identity, () => io.out(`${identity.fingerprint}  (${identity.storage})`));
+          return 0;
+        }
+        case "doctor": {
+          const report = await client.doctor();
+          print(report, () => {
+            io.out(`home              ${report.home}`);
+            io.out(`auth              ${report.auth_mode}`);
+            io.out(`identity storage  ${report.identity_storage}`);
+            io.out(`secrets encrypted ${report.secrets_encrypted}`);
+            for (const w of report.warnings as string[]) io.err(`warning: ${w}`);
+          });
+          return 0;
+        }
+        default:
+          io.err(`Unknown command ${verb}.`);
+          io.err(USAGE);
+          return 2;
+      }
+    } finally {
+      await close();
+    }
+  } catch (error) {
+    if (error instanceof ConsoleApiError || isConsoleError(error)) {
+      io.err(`${(error as { code: string }).code}: ${(error as Error).message}`);
+      return 1;
+    }
+    throw error;
+  }
+}
+
+async function sources(
+  client: ConsoleClient,
+  rest: string[],
+  flags: Flags,
+  io: CliIO,
+  print: (value: unknown, human: () => void) => void,
+): Promise<number> {
+  if (rest[0] === "add") {
+    const kind = rest[1];
+    const input =
+      kind === "evals" && rest[2]
+        ? { kind: "evals" as const, dir: path.resolve(io.cwd, rest[2]), ...(flags.name ? { name: flags.name } : {}) }
+        : kind === "receipts" && rest[2]
+          ? { kind: "receipts" as const, path: path.resolve(io.cwd, rest[2]), ...(flags.name ? { name: flags.name } : {}) }
+          : kind === "hitl" && flags.name
+            ? { kind: "hitl" as const, name: flags.name, ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}) }
+            : undefined;
+    if (!input) {
+      io.err("Usage: sources add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>]");
+      return 2;
+    }
+    const result = await client.sources.add(input);
+    print(result, () => {
+      io.out(`${result.source.id}  ${result.source.kind}  ${result.source.name}`);
+      if (result.webhook) {
+        io.out(`webhook url     ${result.webhook.url}`);
+        io.out(`webhook secret  ${result.webhook.secret}`);
+        io.out(`VIEWPORT_HITL_CONSOLE_URL=${result.console_url}   (shown once)`);
+      }
+    });
+    return 0;
+  }
+  if (rest[0] === "rm" && rest[1]) {
+    await client.sources.remove(rest[1]);
+    io.out("Removed.");
+    return 0;
+  }
+  const list = await client.sources.list();
+  print(list, () => {
+    for (const s of list) io.out(`${s.id.padEnd(32)} ${s.kind.padEnd(13)} ${s.name}`);
+  });
+  return 0;
+}
+
+async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
+  const app = await createConsole({
+    home,
+    env: io.env,
+    ...(flags.host ? { host: flags.host } : {}),
+    ...(flags.port ? { port: Number(flags.port) } : {}),
+    ...(io.consoleOptions ?? {}),
+  });
+  try {
+    const listening = await app.listen();
+    await cliToken(app, home);
+    writePrivateFile(path.join(home, "server.json.tmp-swap"), JSON.stringify({ url: listening.url, pid: process.pid }));
+    fs.renameSync(path.join(home, "server.json.tmp-swap"), path.join(home, "server.json"));
+    io.out(`Viewport Console  ${listening.url}`);
+    if (flags.pair && app.services.config.auto_pair) {
+      try {
+        const paired = await app.daemons.pairLocal();
+        io.out(`Paired this machine's daemon  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}`);
+        io.out("Undo: viewport-console daemons rm <id>, or run with --no-pair.");
+        for (const warning of paired.warnings) io.err(`warning: ${warning}`);
+      } catch (error) {
+        if (!isConsoleError(error, "console.not_found")) io.err(`Could not pair the local daemon: ${(error as Error).message}`);
+      }
+    }
+    if (flags.sources) {
+      const evals = path.join(io.cwd, ".viewport", "evals", "runs");
+      const receipts = path.join(io.cwd, ".viewport", "receipts.jsonl");
+      const shown: string[] = [];
+      if (fs.existsSync(evals)) shown.push((await app.sources.add({ kind: "evals", dir: evals }), "./.viewport/evals/runs"));
+      if (fs.existsSync(receipts)) shown.push((await app.sources.add({ kind: "receipts", path: receipts }), "./.viewport/receipts.jsonl"));
+      if (shown.length) io.out(`Showing ${shown.join(" and ")}`);
+    }
+    if (app.services.auth.mode === "local") {
+      const link = await app.signInLink();
+      if (flags.open && io.open) io.open(link);
+      io.out(`Sign in: ${link}`);
+    }
+    await (io.untilSignal?.() ?? new Promise<void>(() => {}));
+    return 0;
+  } finally {
+    fs.rmSync(path.join(home, "server.json"), { force: true });
+    await app.close();
+  }
+}
+
+function up(home: string, flags: Flags, io: CliIO): number {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const log = fs.openSync(path.join(home, "console.log"), "a", 0o600);
+  const args = [process.argv[1]!, "serve", "--no-open", "--home", home, ...(flags.port ? ["--port", flags.port] : []), ...(flags.pair ? [] : ["--no-pair"])];
+  const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log], env: io.env as NodeJS.ProcessEnv });
+  child.unref();
+  io.out(`Started (pid ${child.pid}). Logs: viewport-console logs`);
+  return 0;
+}
+
+function down(home: string, io: CliIO): number {
+  const file = path.join(home, "server.json");
+  if (!fs.existsSync(file)) {
+    io.out("Console is not running.");
+    return 0;
+  }
+  const { pid } = JSON.parse(fs.readFileSync(file, "utf8")) as ServerFile;
+  try {
+    process.kill(pid, "SIGTERM");
+    io.out(`Stopped (pid ${pid}).`);
+  } catch {
+    fs.rmSync(file, { force: true });
+    io.out("Console was not running; removed a stale server.json.");
+  }
+  return 0;
+}

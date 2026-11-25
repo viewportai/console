@@ -1,0 +1,573 @@
+/**
+ * `@viewportai/console/client`: the typed client of the Console HTTP API (DESIGN 1.4, 12). Browser-safe: `fetch`
+ * and `WebSocket` only. The web UI, the CLI, examples and scripts all use it.
+ *
+ *   const vc = await connect();          // VIEWPORT_CONSOLE_URL + VIEWPORT_CONSOLE_TOKEN
+ *   for await (const item of vc.inbox.watch()) console.log(item.source.name, item.action.tool_name);
+ */
+import type { EventRecord, SessionInfo } from "@viewportai/daemon/protocol";
+import type { AnswerResult, InboxItem, InboxStatus } from "../inbox/item.js";
+
+export { Presence, type PresenceState, type SeqRange } from "../cache/presence.js";
+export type { AnswerResult, InboxItem, InboxStatus } from "../inbox/item.js";
+
+/** An API error: `{ code, message, details? }` with the HTTP status. */
+export class ConsoleApiError extends Error {
+  override readonly name = "ConsoleApiError";
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
+
+export type SessionView = SessionInfo & { daemon_id: string };
+export type ConnectionState =
+  | { status: "connecting" }
+  | { status: "online"; path: string }
+  | { status: "offline"; reason?: { code: string; message: string; details?: Record<string, unknown> } }
+  | { status: "refused"; reason: { code: string; message: string; details?: Record<string, unknown> } };
+
+export interface DaemonView {
+  daemon_id: string;
+  name: string | null;
+  name_from_daemon: string | null;
+  role: "viewer" | "controller";
+  peer_id: string;
+  targets: { direct: string | null; relay: string | null };
+  paired_at: string;
+  last_seen_at: string | null;
+  protocol: string | null;
+  version: string | null;
+  child_isolation: "home" | "none" | null;
+  send_actor: boolean;
+  connection: ConnectionState;
+  runners: { name: string; available: boolean; reason?: string; capabilities: Record<string, boolean> }[];
+  clock_skew_ms: number;
+  quota: { over: boolean; reason?: string };
+}
+
+export interface CacheCursor {
+  contiguous_through: number;
+  holes: [number, number][];
+  latest_seq: number;
+  compacted: number;
+  output_cached: boolean;
+}
+
+export interface SourceView {
+  id: string;
+  kind: "evals" | "receipts" | "hitl" | "hitl_store" | "trajectories";
+  name: string;
+  config: Record<string, unknown>;
+  created_at: string | null;
+}
+
+export interface Receipt {
+  id: string;
+  seq: number;
+  at: string;
+  kind: string;
+  prev_digest: string | null;
+  entry_digest: string;
+  [key: string]: unknown;
+}
+
+export interface Me {
+  id: string;
+  kind: "user" | "token";
+  by: string;
+  role: "viewer" | "controller" | "admin";
+  scopes: ("read" | "control" | "approve" | "admin")[];
+  tenants: string[] | null;
+  auth_mode: string;
+  console: { peer_id: string; fingerprint: string[] };
+}
+
+/** An inbox item with its answers bound: the client fills `digest` from the item, callers never pass it. */
+export interface ClientInboxItem extends InboxItem {
+  approve(options?: { reason?: string; editedArgs?: unknown }): Promise<AnswerResult>;
+  deny(options?: { reason?: string; message?: string }): Promise<AnswerResult>;
+}
+
+export interface ConnectOptions {
+  /** Default `VIEWPORT_CONSOLE_URL`, else `http://127.0.0.1:7071`. */
+  url?: string;
+  /** A named token (`vct_...`) or a session (`vcs_...`). Default `VIEWPORT_CONSOLE_TOKEN`. */
+  token?: string;
+  fetch?: typeof fetch;
+  WebSocket?: new (url: string) => WebSocket;
+}
+
+type Query = Record<string, string | number | boolean | undefined | null>;
+
+const env = (key: string): string | undefined =>
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[key];
+
+const randomId = (): string => {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+};
+
+/** A live message from `/api/v1/live` (DESIGN 5.2). */
+export type LiveMessage =
+  | {
+      type: "result";
+      id?: string;
+      ok: boolean;
+      data?: Record<string, unknown>;
+      error?: { code: string; message: string };
+    }
+  | ({ type: "event"; daemon_id: string } & EventRecord)
+  | { type: "session.updated"; daemon_id: string; session: SessionInfo }
+  | { type: "session.lagged"; daemon_id: string; session_id: string; skipped_from_seq: number; resume_from_seq: number }
+  | { type: "inbox.updated"; item: InboxItem }
+  | { type: "daemon.updated"; daemon: DaemonView };
+
+export interface LiveSubscription extends AsyncIterable<LiveMessage> {
+  readonly id: string;
+  close(): void;
+}
+
+export interface LiveClient {
+  subscribe(
+    topic:
+      | { topic: "session"; daemon_id: string; session_id: string; after_seq?: number }
+      | { topic: "inbox"; tenant?: string }
+      | { topic: "daemons" },
+  ): Promise<LiveSubscription>;
+  close(): void;
+}
+
+export class ConsoleClient {
+  readonly url: string;
+  readonly #token: string | undefined;
+  readonly #fetch: typeof fetch;
+  readonly #WebSocket: (new (url: string) => WebSocket) | undefined;
+
+  constructor(options: ConnectOptions = {}) {
+    this.url = (options.url ?? env("VIEWPORT_CONSOLE_URL") ?? "http://127.0.0.1:7071").replace(/\/+$/, "");
+    this.#token = options.token ?? env("VIEWPORT_CONSOLE_TOKEN");
+    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#WebSocket = options.WebSocket ?? (globalThis as { WebSocket?: new (url: string) => WebSocket }).WebSocket;
+  }
+
+  /** Low-level request: JSON in, JSON out, errors as `ConsoleApiError`. */
+  async request<T>(
+    method: string,
+    path: string,
+    options: { body?: unknown; query?: Query; headers?: Record<string, string> } = {},
+  ): Promise<T> {
+    const response = await this.raw(method, path, options);
+    const text = await response.text();
+    const data = text === "" ? {} : (JSON.parse(text) as unknown);
+    if (!response.ok) {
+      const e = data as { code?: string; message?: string; details?: Record<string, unknown> };
+      throw new ConsoleApiError(
+        response.status,
+        e.code ?? "console.internal",
+        e.message ?? response.statusText,
+        e.details,
+      );
+    }
+    return data as T;
+  }
+
+  /** The raw `Response` (evals files, ranges). */
+  async raw(
+    method: string,
+    path: string,
+    options: { body?: unknown; query?: Query; headers?: Record<string, string> } = {},
+  ): Promise<Response> {
+    const query = Object.entries(options.query ?? {}).filter(([, v]) => v !== undefined && v !== null);
+    const qs = query.length ? `?${new URLSearchParams(query.map(([k, v]) => [k, String(v)])).toString()}` : "";
+    const headers: Record<string, string> = { accept: "application/json", ...(options.headers ?? {}) };
+    if (this.#token) headers.authorization = `Bearer ${this.#token}`;
+    if (options.body !== undefined) headers["content-type"] = "application/json";
+    return this.#fetch(`${this.url}${path}${qs}`, {
+      method,
+      headers,
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    });
+  }
+
+  me(): Promise<Me> {
+    return this.request("GET", "/api/v1/me");
+  }
+
+  // ---- daemons -------------------------------------------------------------------------------------------
+  readonly daemons = {
+    list: async (): Promise<DaemonView[]> =>
+      (await this.request<{ daemons: DaemonView[] }>("GET", "/api/v1/daemons")).daemons,
+    get: async (id: string): Promise<DaemonView> =>
+      (await this.request<{ daemon: DaemonView }>("GET", `/api/v1/daemons/${enc(id)}`)).daemon,
+    preview: async (link: string) =>
+      (await this.request<{ preview: Record<string, unknown> }>("POST", "/api/v1/daemons/preview", { body: { link } }))
+        .preview,
+    pair: (link: string) =>
+      this.request<{
+        daemon: DaemonView;
+        daemon_fingerprint: string[];
+        console_fingerprint: string[];
+        warnings: string[];
+      }>("POST", "/api/v1/daemons", { body: { link } }),
+    pairLocal: () =>
+      this.request<{
+        daemon: DaemonView;
+        daemon_fingerprint: string[];
+        console_fingerprint: string[];
+        warnings: string[];
+      }>("POST", "/api/v1/daemons", { body: { local: true } }),
+    update: async (id: string, patch: { name?: string | null; send_actor?: boolean }) =>
+      (await this.request<{ daemon: DaemonView }>("PATCH", `/api/v1/daemons/${enc(id)}`, { body: patch })).daemon,
+    remove: (id: string) => this.request<{ left: boolean; command?: string }>("DELETE", `/api/v1/daemons/${enc(id)}`),
+  };
+
+  // ---- sessions ------------------------------------------------------------------------------------------
+  readonly sessions = {
+    list: (query: { daemon_id?: string; status?: string; tenant?: string; before?: string; limit?: number } = {}) =>
+      this.request<{ sessions: SessionView[]; more: boolean }>("GET", "/api/v1/sessions", { query }),
+    get: (daemonId: string, sessionId: string) =>
+      this.request<{ session: SessionView; cursor: CacheCursor }>(
+        "GET",
+        `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}`,
+      ),
+    events: (daemonId: string, sessionId: string, query: { after_seq?: number; limit?: number } = {}) =>
+      this.request<{ events: EventRecord[]; more: boolean; cursor: CacheCursor }>(
+        "GET",
+        `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}/events`,
+        { query },
+      ),
+    trajectory: (daemonId: string, sessionId: string) =>
+      this.request<Record<string, unknown>>(
+        "GET",
+        `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}/trajectory`,
+      ),
+    /** Start a session. An `idempotency_key` is generated per call unless given, so a retried call starts one. */
+    start: async (
+      daemonId: string,
+      input: {
+        runner: string;
+        cwd: string;
+        prompt?: string;
+        command?: string;
+        args?: string[];
+        name?: string;
+        model?: string;
+        terminal?: boolean;
+        tenant?: string;
+        resume?: string;
+        idempotency_key?: string;
+      },
+    ): Promise<SessionView> =>
+      (
+        await this.request<{ session: SessionView }>("POST", `/api/v1/daemons/${enc(daemonId)}/sessions`, {
+          body: { idempotency_key: randomId(), ...input },
+        })
+      ).session,
+    input: (
+      daemonId: string,
+      sessionId: string,
+      input: { text: string } | { data_b64: string },
+      requestId = randomId(),
+    ) =>
+      this.request<Record<string, never>>("POST", `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}/input`, {
+        body: { ...input, request_id: requestId },
+      }),
+    resize: (daemonId: string, sessionId: string, cols: number, rows: number) =>
+      this.request<Record<string, never>>(
+        "POST",
+        `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}/resize`,
+        {
+          body: { cols, rows, request_id: randomId() },
+        },
+      ),
+    interrupt: (daemonId: string, sessionId: string) =>
+      this.request<Record<string, never>>(
+        "POST",
+        `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}/interrupt`,
+        {
+          body: { request_id: randomId() },
+        },
+      ),
+    stop: async (daemonId: string, sessionId: string, options: { grace_ms?: number } = {}): Promise<SessionView> =>
+      (
+        await this.request<{ session: SessionView }>(
+          "POST",
+          `/api/v1/daemons/${enc(daemonId)}/sessions/${enc(sessionId)}/stop`,
+          {
+            body: { ...options, request_id: randomId() },
+          },
+        )
+      ).session,
+  };
+
+  // ---- inbox ---------------------------------------------------------------------------------------------
+  #bind(item: InboxItem): ClientInboxItem {
+    return {
+      ...item,
+      approve: (o = {}) =>
+        this.inbox.answer(item.key, {
+          answer: "approve",
+          digest: item.digest,
+          ...(o.reason !== undefined ? { reason: o.reason } : {}),
+          ...(o.editedArgs !== undefined ? { edited_args: o.editedArgs } : {}),
+        }),
+      deny: (o = {}) =>
+        this.inbox.answer(item.key, {
+          answer: "deny",
+          digest: item.digest,
+          ...(o.reason !== undefined ? { reason: o.reason } : {}),
+          ...(o.message !== undefined ? { message: o.message } : {}),
+        }),
+    };
+  }
+
+  readonly inbox = {
+    list: async (
+      query: { status?: InboxStatus; source_id?: string; tenant?: string } = {},
+    ): Promise<ClientInboxItem[]> =>
+      (await this.request<{ items: InboxItem[] }>("GET", "/api/v1/inbox", { query })).items.map((i) => this.#bind(i)),
+    get: async (key: string): Promise<ClientInboxItem> =>
+      this.#bind((await this.request<{ item: InboxItem }>("GET", `/api/v1/inbox/${enc(key)}`)).item),
+    /** The pending item that expires first, or undefined. */
+    first: async (query: { source_id?: string; tenant?: string } = {}): Promise<ClientInboxItem | undefined> =>
+      (await this.inbox.list({ ...query, status: "pending" })).sort((a, b) =>
+        a.expires_at.localeCompare(b.expires_at),
+      )[0],
+    answer: (
+      key: string,
+      input: { answer: "approve" | "deny"; digest: string; reason?: string; message?: string; edited_args?: unknown },
+    ) => this.request<AnswerResult>("POST", `/api/v1/inbox/${enc(key)}/answer`, { body: input }),
+    /** Every pending item now, then each new one as it arrives (live). Ends when `signal` aborts. */
+    watch: (options: { tenant?: string; signal?: AbortSignal } = {}): AsyncIterable<ClientInboxItem> => {
+      const self = this;
+      return {
+        async *[Symbol.asyncIterator]() {
+          const live = await self.live();
+          const sub = await live.subscribe({ topic: "inbox", ...(options.tenant ? { tenant: options.tenant } : {}) });
+          options.signal?.addEventListener("abort", () => live.close(), { once: true });
+          const seen = new Set<string>();
+          try {
+            for await (const message of sub) {
+              const items =
+                message.type === "result"
+                  ? ((message.data?.items as InboxItem[] | undefined) ?? [])
+                  : message.type === "inbox.updated"
+                    ? [message.item]
+                    : [];
+              for (const item of items) {
+                if (item.status !== "pending" || seen.has(item.key)) continue;
+                seen.add(item.key);
+                yield self.#bind(item);
+              }
+            }
+          } finally {
+            live.close();
+          }
+        },
+      };
+    },
+  };
+
+  // ---- sources, receipts, runs ---------------------------------------------------------------------------
+  readonly sources = {
+    list: async (kind?: SourceView["kind"]): Promise<SourceView[]> =>
+      (await this.request<{ sources: SourceView[] }>("GET", "/api/v1/sources", { query: { kind } })).sources,
+    add: (input: Record<string, unknown> & { kind: SourceView["kind"] }) =>
+      this.request<{ source: SourceView; console_url?: string; webhook?: { url: string; secret: string } }>(
+        "POST",
+        "/api/v1/sources",
+        { body: input },
+      ),
+    remove: (id: string) => this.request<Record<string, never>>("DELETE", `/api/v1/sources/${enc(id)}`),
+    rotateSecret: (id: string) =>
+      this.request<{ console_url: string; webhook: { url: string; secret: string } }>(
+        "POST",
+        `/api/v1/sources/${enc(id)}/rotate-secret`,
+      ),
+    /** A results file (DESIGN 7.2). Pass `range` (`bytes=1200-`) to tail a live trajectory. */
+    file: (id: string, path: string, options: { range?: string } = {}) =>
+      this.raw("GET", `/api/v1/sources/${enc(id)}/files/${path.split("/").map(enc).join("/")}`, {
+        ...(options.range ? { headers: { range: options.range } } : {}),
+      }),
+    receipts: async (
+      id: string,
+      query: {
+        kind?: string;
+        approval_id?: string;
+        by?: string;
+        after_seq?: number;
+        limit?: number;
+        tenant?: string;
+      } = {},
+    ) =>
+      (await this.request<{ receipts: Receipt[] }>("GET", `/api/v1/sources/${enc(id)}/receipts`, { query })).receipts,
+    verify: (id: string) =>
+      this.request<{
+        ok: boolean;
+        count: number;
+        head: { seq: number; digest: string } | null;
+        error?: { seq: number; reason: string };
+        anchor_checked: boolean;
+        command: string | null;
+      }>("GET", `/api/v1/sources/${enc(id)}/verify`),
+  };
+
+  readonly receipts = {
+    /** Console's own chain. */
+    list: (
+      query: {
+        kind?: string;
+        approval_id?: string;
+        by?: string;
+        after_seq?: number;
+        limit?: number;
+        tenant?: string;
+      } = {},
+    ) => this.sources.receipts("console", query),
+    verify: () => this.sources.verify("console"),
+    anchor: async () =>
+      (
+        await this.request<{ anchor: { seq: number; digest: string; at: string } | null }>(
+          "POST",
+          "/api/v1/receipts/anchor",
+        )
+      ).anchor,
+  };
+
+  readonly runs = {
+    list: async (
+      query: { source_id?: string; tenant?: string; status?: string; before?: string; limit?: number } = {},
+    ) => (await this.request<{ runs: Record<string, unknown>[] }>("GET", "/api/v1/runs", { query })).runs,
+    get: async (sourceId: string, trajectoryId: string) =>
+      (
+        await this.request<{ run: Record<string, unknown> }>(
+          "GET",
+          `/api/v1/runs/${enc(sourceId)}/${enc(trajectoryId)}`,
+        )
+      ).run,
+  };
+
+  // ---- admin ---------------------------------------------------------------------------------------------
+  readonly tokens = {
+    list: async () => (await this.request<{ tokens: Record<string, unknown>[] }>("GET", "/api/v1/tokens")).tokens,
+    create: (name: string, scopes: ("read" | "control" | "approve" | "admin")[], tenants?: string[]) =>
+      this.request<{ token: string; record: Record<string, unknown> }>("POST", "/api/v1/tokens", {
+        body: { name, scopes, ...(tenants ? { tenants } : {}) },
+      }),
+    revoke: (name: string) => this.request<Record<string, never>>("DELETE", `/api/v1/tokens/${enc(name)}`),
+  };
+
+  readonly users = {
+    list: async () => (await this.request<{ users: Record<string, unknown>[] }>("GET", "/api/v1/users")).users,
+    set: (id: string, role: "viewer" | "controller" | "admin", tenants?: string[]) =>
+      this.request<{ user: Record<string, unknown> }>("PUT", `/api/v1/users/${enc(id)}`, {
+        body: { role, ...(tenants ? { tenants } : {}) },
+      }),
+  };
+
+  /** A one-time sign-in link (admin). */
+  async signInLink(): Promise<string> {
+    return (await this.request<{ url: string }>("POST", "/api/v1/login/links")).url;
+  }
+
+  identity() {
+    return this.request<{ peer_id: string; fingerprint: string; storage: string }>("GET", "/api/v1/identity");
+  }
+
+  doctor() {
+    return this.request<Record<string, unknown>>("GET", "/api/v1/doctor");
+  }
+
+  // ---- live ----------------------------------------------------------------------------------------------
+  /** One WebSocket to `/api/v1/live`, authenticated with a single-use ticket (DESIGN 3.5, 5.2). */
+  async live(): Promise<LiveClient> {
+    const Ws = this.#WebSocket;
+    if (!Ws) throw new ConsoleApiError(0, "console.invalid_request", "No WebSocket implementation is available.");
+    const { ticket } = await this.request<{ ticket: string }>("POST", "/api/v1/live/ticket");
+    const socket = new Ws(`${this.url.replace(/^http/, "ws")}/api/v1/live?ticket=${encodeURIComponent(ticket)}`);
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => resolve(), { once: true });
+      socket.addEventListener(
+        "error",
+        () => reject(new ConsoleApiError(0, "console.unauthorized", "The live connection was refused.")),
+        { once: true },
+      );
+    });
+    const queues = new Map<string, { push(m: LiveMessage): void; end(): void }>();
+    let closed = false;
+    const routeOf = (m: LiveMessage): string[] => {
+      if (m.type === "result") return m.id ? [m.id] : [...queues.keys()];
+      return [...queues.keys()];
+    };
+    socket.addEventListener("message", (event) => {
+      let message: LiveMessage;
+      try {
+        message = JSON.parse(String((event as MessageEvent).data)) as LiveMessage;
+      } catch {
+        return;
+      }
+      for (const id of routeOf(message)) queues.get(id)?.push(message);
+    });
+    socket.addEventListener("close", () => {
+      closed = true;
+      for (const q of queues.values()) q.end();
+    });
+    let next = 0;
+    return {
+      subscribe: async (topic) => {
+        const id = `s${++next}`;
+        const buffer: LiveMessage[] = [];
+        let wake: (() => void) | undefined;
+        let ended = closed;
+        queues.set(id, {
+          push: (m) => {
+            buffer.push(m);
+            wake?.();
+          },
+          end: () => {
+            ended = true;
+            wake?.();
+          },
+        });
+        socket.send(JSON.stringify({ type: "subscribe", id, ...topic }));
+        return {
+          id,
+          close: () => {
+            queues.delete(id);
+            if (!closed) socket.send(JSON.stringify({ type: "unsubscribe", id }));
+          },
+          async *[Symbol.asyncIterator]() {
+            for (;;) {
+              while (buffer.length > 0) yield buffer.shift()!;
+              if (ended) return;
+              await new Promise<void>((r) => {
+                wake = r;
+              });
+              wake = undefined;
+            }
+          },
+        };
+      },
+      close: () => {
+        closed = true;
+        socket.close();
+        for (const q of queues.values()) q.end();
+      },
+    };
+  }
+}
+
+const enc = encodeURIComponent;
+
+/** Connect to a Console (DESIGN 1.4). Checks the credentials with `GET /api/v1/me`. */
+export async function connect(options: ConnectOptions = {}): Promise<ConsoleClient> {
+  const client = new ConsoleClient(options);
+  await client.me();
+  return client;
+}
