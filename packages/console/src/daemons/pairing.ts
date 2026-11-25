@@ -1,0 +1,238 @@
+import os from "node:os";
+import { PeerName } from "@viewportai/daemon/protocol";
+import { ConsoleError } from "../errors.js";
+import { daemonIdOf, groupFingerprint } from "../pairing/keys.js";
+import { type PairingPreview, type PairLink, PairLinkError, parsePairLink, previewPairing } from "../pairing/link.js";
+import type { ConsoleIdentity } from "../store/identity.js";
+import type { DaemonHub } from "./hub.js";
+import type { DaemonRecord, DaemonRegistry } from "./registry.js";
+import { assertDialable, type Lookup } from "./ssrf.js";
+import { type PairChannel, TransportError } from "./transport.js";
+
+export interface PairingOptions {
+  hub: DaemonHub;
+  registry: DaemonRegistry;
+  identity: ConsoleIdentity;
+  /** Console's peer name as daemons show it: "Viewport Console (<host>)". */
+  name?: string;
+  lookup?: Lookup;
+  /** The loopback direct target a local daemon is asked to offer (DESIGN 4.5 step 4). */
+  localDirectUrl?: string;
+}
+
+export interface PairResult {
+  daemon: DaemonRecord;
+  /** Both fingerprints again, for the result screen (DESIGN 4.4). */
+  daemon_fingerprint: string[];
+  console_fingerprint: string[];
+  /** Set when the local daemon reports `child_isolation: "none"` (section 11 row 1). */
+  warnings: string[];
+}
+
+const claimedCode = (error: unknown): string | undefined =>
+  error instanceof TransportError && error.code === "channel.rejected"
+    ? ((error.details?.reject as { code?: string } | undefined)?.code ?? undefined)
+    : undefined;
+
+/** Pairing flows A, B and C (DESIGN 4.2 to 4.5) against the `DaemonNetwork` seam. */
+export class Pairing {
+  readonly name: string;
+
+  constructor(private readonly o: PairingOptions) {
+    const host =
+      os
+        .hostname()
+        .replace(/[^\p{L}\p{N}._-]/gu, "")
+        .slice(0, 64) || "host";
+    const name = o.name ?? `Viewport Console (${host})`;
+    this.name = PeerName.safeParse(name).success ? name : "Viewport Console";
+  }
+
+  /** Parse and validate a link locally (no network), for the confirmation screen. */
+  async preview(text: string): Promise<PairingPreview> {
+    return previewPairing(this.#parse(text), this.o.identity.peerId);
+  }
+
+  #parse(text: string): PairLink {
+    try {
+      return parsePairLink(text);
+    } catch (error) {
+      throw new ConsoleError(
+        "console.pair_link_invalid",
+        error instanceof PairLinkError ? error.message : "Invalid link.",
+      );
+    }
+  }
+
+  /** Flow A and B: redeem a link. Direct first, aborted before relay is tried, so two handshakes never race. */
+  async pair(text: string): Promise<PairResult> {
+    const link = this.#parse(text);
+    const daemonId = await daemonIdOf(link.daemonPublicKey);
+    for (const url of [link.directUrl, link.relayUrl]) if (url) await assertDialable(url, this.o.lookup);
+    const targets = (["direct", "relay"] as const).filter((t) => (t === "direct" ? link.directUrl : link.relayUrl));
+    let lastError: unknown;
+    for (const target of targets) {
+      let channel: PairChannel;
+      try {
+        channel = await this.o.hub.network.pair(link, { identity: this.o.identity, name: this.name, target });
+      } catch (error) {
+        lastError = error;
+        if (claimedCode(error)) break; // the daemon (or something claiming to be it) answered: do not try another target
+        continue;
+      }
+      return this.#complete(link, daemonId, channel);
+    }
+    throw this.#failure(lastError);
+  }
+
+  async #complete(link: PairLink, daemonId: string, channel: PairChannel): Promise<PairResult> {
+    if (channel.handshake.daemon.id !== daemonId)
+      throw new ConsoleError("console.pair_failed", "The daemon's handshake names a different daemon than the link.");
+    this.o.registry.addPending(daemonId, link.daemonPublicKeyB64, {
+      ...(link.directUrl ? { direct: link.directUrl } : {}),
+      ...(link.relayUrl ? { relay: link.relayUrl } : {}),
+    });
+    const record = await this.o.registry.upsert({
+      daemon_id: daemonId,
+      public_key_b64: link.daemonPublicKeyB64,
+      peer_id: channel.handshake.peer_id,
+      name: link.name ?? channel.handshake.daemon.name,
+      role: channel.handshake.role,
+      relay_url: link.relayUrl ?? null,
+      relay_token: link.relayToken ?? null,
+      direct_url: link.directUrl ?? null,
+    });
+    try {
+      // The first transport message admits Console (wire 5.3 step 5); with `--confirm` it waits for the operator.
+      await channel.transport.request({ type: "hello", protocols: ["viewport.daemon/v1"] });
+    } catch (error) {
+      if (claimedCode(error)) {
+        this.o.registry.remove(daemonId);
+        this.o.registry.removePending(daemonId);
+        throw this.#failure(error);
+      }
+      // Ambiguous: the offer may be burned with Console stored. One session-mode connect decides (DESIGN 4.2).
+      if (!(await this.#verifyByConnect(daemonId))) {
+        this.o.registry.remove(daemonId);
+        this.o.registry.removePending(daemonId);
+        throw this.#failure(error);
+      }
+      this.o.registry.removePending(daemonId);
+      return this.#result(record, channel.handshake.daemon.id);
+    }
+    this.o.registry.update(daemonId, { last_target: channel.path });
+    this.o.registry.removePending(daemonId);
+    await this.o.hub.adopt(daemonId, channel.transport);
+    return this.#result(this.o.registry.get(daemonId)!, daemonId);
+  }
+
+  async #verifyByConnect(daemonId: string): Promise<boolean> {
+    await this.o.hub.reconnect(daemonId);
+    return this.o.hub.isOnline(daemonId);
+  }
+
+  /** Resume pairings whose outcome was ambiguous when Console stopped (DESIGN 3.7). */
+  async resumePending(): Promise<void> {
+    for (const pending of this.o.registry.pending()) {
+      if (!this.o.registry.get(pending.daemon_id)) {
+        this.o.registry.removePending(pending.daemon_id);
+        continue;
+      }
+      const ok = await this.#verifyByConnect(pending.daemon_id);
+      if (!ok) {
+        await this.o.hub.remove(pending.daemon_id);
+        this.o.registry.remove(pending.daemon_id);
+      }
+      this.o.registry.removePending(pending.daemon_id);
+    }
+  }
+
+  #result(record: DaemonRecord, daemonId: string): PairResult {
+    return {
+      daemon: record,
+      daemon_fingerprint: groupFingerprint(daemonId),
+      console_fingerprint: groupFingerprint(this.o.identity.peerId),
+      warnings: [],
+    };
+  }
+
+  #failure(error: unknown): ConsoleError {
+    const code = claimedCode(error);
+    if (code === "daemon.pair_offer_invalid")
+      return new ConsoleError(
+        "console.pair_failed",
+        "This link is used or expired. If you did not use it, run `viewport-daemon peers` on the daemon and revoke anything you don't recognize.",
+        { details: { reject: { code }, unverified: true } },
+      );
+    if (code === "daemon.pair_not_confirmed")
+      return new ConsoleError(
+        "console.pair_failed",
+        "The daemon's operator did not confirm the pairing (unverified). The link is still valid until it expires: try again.",
+        { details: { reject: { code }, unverified: true, retry: true } },
+      );
+    if (code)
+      return new ConsoleError("console.pair_failed", `The pairing was refused (unverified claim: ${code}).`, {
+        details: { reject: { code }, unverified: true },
+      });
+    if (error instanceof ConsoleError) return error;
+    return new ConsoleError("console.pair_failed", "The daemon is unreachable.", {
+      details: { reason: "unreachable" },
+    });
+  }
+
+  /** Flow C (DESIGN 4.5): the daemon running as this OS user, over its local socket. */
+  async pairLocal(): Promise<PairResult> {
+    const local = await this.o.hub.network.local?.();
+    if (!local)
+      throw new ConsoleError(
+        "console.not_found",
+        "No local daemon is running as this user (or its token is not 0600).",
+      );
+    try {
+      const hello = await local.hello();
+      let offer: { link: string };
+      try {
+        offer = await local.offer({
+          role: "controller",
+          direct_url: this.o.localDirectUrl ?? "ws://127.0.0.1:7070/v1/connect",
+          name: hello.daemon.name,
+          ttl_ms: 30_000,
+        });
+      } catch (error) {
+        if ((error as { code?: string }).code === "daemon.forbidden")
+          throw new ConsoleError(
+            "console.forbidden",
+            "This daemon does not allow local pairing (local_pairing: false). Run `viewport-daemon pair` and paste the link.",
+          );
+        throw error;
+      }
+      const link = this.#parse(offer.link);
+      if ((await daemonIdOf(link.daemonPublicKey)) !== hello.daemon.id)
+        throw new ConsoleError("console.pair_failed", "The local daemon's link names a different daemon key.");
+      const result = await this.pair(offer.link);
+      if (hello.child_isolation === "none")
+        result.warnings.push(
+          "This daemon runs agents without child isolation: they can read Console's home and act as Console.",
+        );
+      return result;
+    } finally {
+      await local.close();
+    }
+  }
+
+  /** Unpair (DESIGN 4.7): `peer.leave` when reachable, then forget the record and its relay token. */
+  async unpair(daemonId: string): Promise<{ left: boolean; command?: string }> {
+    const record = this.o.registry.get(daemonId);
+    if (!record) throw new ConsoleError("console.not_found", `No paired daemon ${daemonId}.`);
+    let left = false;
+    if (this.o.hub.isOnline(daemonId)) {
+      left = await this.o.hub.request(daemonId, { type: "peer.leave" }).then(
+        () => true,
+        () => false,
+      );
+    }
+    await this.o.hub.remove(daemonId);
+    this.o.registry.remove(daemonId);
+    return left ? { left } : { left, command: `viewport-daemon peers revoke ${record.peer_id}` };
+  }
+}

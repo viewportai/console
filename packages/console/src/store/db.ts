@@ -89,7 +89,11 @@ export class Database {
       if (version <= current) continue;
       this.tx(() => {
         this.exec(sql);
-        this.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", version, new Date().toISOString());
+        this.run(
+          "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+          version,
+          new Date().toISOString(),
+        );
       });
     }
   }

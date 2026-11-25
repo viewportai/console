@@ -1,0 +1,325 @@
+import os from "node:os";
+import path from "node:path";
+import {
+  type ConnectionState as ClientState,
+  connect as clientConnect,
+  pair as clientPair,
+  type DaemonClient,
+  directTransport,
+  type PairedDaemonStore,
+  relayTransport,
+  type TransportFactory,
+} from "@viewportai/daemon/client";
+import {
+  type ErrorShape,
+  PROTOCOL_ID,
+  type Push,
+  parseServerMessage,
+  type RequestType,
+  ResultData,
+  type ResultDataOf,
+} from "@viewportai/daemon/protocol";
+import WebSocket from "ws";
+import { daemonIdOf } from "../pairing/keys.js";
+import { readPrivateFile } from "../store/home.js";
+import type { ConsoleIdentity } from "../store/identity.js";
+import { Emitter } from "../util/emitter.js";
+import { assertDialable, type Lookup } from "./ssrf.js";
+import {
+  type ConnectionState,
+  channelRejected,
+  type DaemonNetwork,
+  DaemonRequestError,
+  type DaemonTarget,
+  type DaemonTransport,
+  type LocalDaemonAccess,
+  type RequestBody,
+  type RequestOptions,
+  TransportError,
+} from "./transport.js";
+
+/**
+ * The real network: `@viewportai/daemon/client` (Noise over Direct; Relay when the daemon ships `connectRelay`) and
+ * the daemon's local Unix socket for local pairing (DESIGN 4.5). Console implements no crypto here.
+ */
+export interface ClientNetworkOptions {
+  /** Console's daemons table as the client's `PairedDaemonStore` (C1). */
+  store: PairedDaemonStore;
+  /** Sent in handshake message 1. */
+  client?: { name: string; version: string };
+  /** The daemon home of the daemon running as this OS user. Default `~/.viewport/daemon` (`VIEWPORT_HOME`). */
+  daemonHome?: string;
+  /** SSRF guard resolver (DESIGN 4.2). */
+  lookup?: Lookup;
+  /** How long a direct pairing attempt may take before Console aborts it and tries the relay (DESIGN 4.2). */
+  directBudgetMs?: number;
+}
+
+const toTransportError = (error: unknown): Error => {
+  const e = error as { code?: unknown; message?: unknown; details?: Record<string, unknown> };
+  if (typeof e?.code !== "string") return error as Error;
+  if (e.code === "channel.rejected") {
+    const claimed = (e.details?.reject as ErrorShape | undefined) ?? { code: "unknown", message: String(e.message) };
+    const shape = channelRejected(claimed);
+    return new TransportError("channel.rejected", shape.message, shape.details);
+  }
+  if (e.code.startsWith("channel.") || e.code === "daemon.crypto_unsupported")
+    return new TransportError("console.daemon_offline", String(e.message), { cause_code: e.code });
+  return new DaemonRequestError({
+    code: e.code,
+    message: String(e.message),
+    ...(e.details ? { details: e.details } : {}),
+  });
+};
+
+const mapState = (state: ClientState): ConnectionState => {
+  switch (state.status) {
+    case "connecting":
+      return { status: "connecting" };
+    case "online":
+      return { status: "online", path: state.via };
+    case "refused":
+      return { status: "refused", reason: channelRejected({ code: state.code, message: state.message }) };
+    case "offline":
+      return state.error
+        ? {
+            status: "offline",
+            reason: state.error.code.startsWith("daemon.") ? channelRejected(state.error) : state.error,
+          }
+        : { status: "offline" };
+  }
+};
+
+/** A `DaemonTransport` over one `DaemonClient` at a time (each `open()` is a fresh handshake). */
+export class ClientTransport implements DaemonTransport {
+  #state: ConnectionState = { status: "offline" };
+  #client: DaemonClient | undefined;
+  readonly #events = new Emitter<{ push: Push; state: ConnectionState }>();
+
+  constructor(
+    private readonly dial: (onState: (s: ClientState) => void, signal?: AbortSignal) => Promise<DaemonClient>,
+  ) {}
+
+  /** Wrap a client that is already connected (the result of `pair()`). */
+  static of(client: DaemonClient): ClientTransport {
+    const transport = new ClientTransport(async () => client);
+    transport.#attach(client);
+    return transport;
+  }
+
+  get state(): ConnectionState {
+    return this.#state;
+  }
+
+  #setState(state: ConnectionState): void {
+    this.#state = state;
+    this.#events.emit("state", state);
+  }
+
+  #attach(client: DaemonClient): void {
+    this.#client = client;
+    client.onPush((push) => {
+      if (this.#client === client) this.#events.emit("push", push);
+    });
+    void client.closed.then((reason) => {
+      if (this.#client !== client) return;
+      this.#client = undefined;
+      this.#setState(reason ? { status: "offline", reason: channelRejected(reason) } : { status: "offline" });
+    });
+    this.#setState({ status: "online", path: client.via });
+  }
+
+  async open(options: { signal?: AbortSignal } = {}): Promise<void> {
+    if (this.#client && this.#state.status === "online") return;
+    this.#setState({ status: "connecting" });
+    let client: DaemonClient;
+    try {
+      client = await this.dial((s) => {
+        if (s.status === "refused") this.#setState(mapState(s));
+      }, options.signal);
+    } catch (error) {
+      const mapped = toTransportError(error);
+      if (!(this.#state.status === "refused"))
+        this.#setState(
+          mapped instanceof TransportError && mapped.code === "channel.rejected"
+            ? { status: "refused", reason: mapped.toJSON() }
+            : { status: "offline" },
+        );
+      throw mapped;
+    }
+    this.#attach(client);
+  }
+
+  async request<T extends RequestType>(body: RequestBody<T>, options: RequestOptions = {}): Promise<ResultDataOf<T>> {
+    const client = this.#client;
+    if (!client) throw new TransportError("console.daemon_offline", "The channel to the daemon is not open.");
+    const { type, ...fields } = body as RequestBody<T> & { type: T };
+    const pending = client.request(type, fields as never);
+    try {
+      if (!options.signal) return await pending;
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          if (options.signal!.aborted) reject(options.signal!.reason);
+          options.signal!.addEventListener("abort", () => reject(options.signal!.reason), { once: true });
+        }),
+      ]);
+    } catch (error) {
+      throw toTransportError(error);
+    }
+  }
+
+  onPush(listener: (push: Push) => void): () => void {
+    return this.#events.on("push", listener);
+  }
+
+  onState(listener: (state: ConnectionState) => void): () => void {
+    return this.#events.on("state", listener);
+  }
+
+  async close(): Promise<void> {
+    const client = this.#client;
+    this.#client = undefined;
+    client?.close();
+    this.#setState({ status: "offline" });
+  }
+}
+
+/** Direct, then the relay (wire 6.2, hub = daemon_id), with the last target that worked first (DESIGN 4.6). */
+const transportsFor =
+  (daemonId: string, prefer?: "direct" | "relay"): TransportFactory =>
+  (record) => {
+    const direct = record.direct_url ? [directTransport(record.direct_url, { WebSocket: WebSocket as never })] : [];
+    const relay = record.relay_url
+      ? [
+          relayTransport(record.relay_url, daemonId, {
+            WebSocket: WebSocket as never,
+            ...(record.relay_token ? { token: record.relay_token } : {}),
+          }),
+        ]
+      : [];
+    return prefer === "relay" ? [...relay, ...direct] : [...direct, ...relay];
+  };
+
+export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
+  const client = options.client ?? { name: "viewport-console", version: "0.0.0" };
+  return {
+    connect(target: DaemonTarget, identity: ConsoleIdentity): DaemonTransport {
+      return new ClientTransport((onState, signal) =>
+        clientConnect(target.daemonId, {
+          identity,
+          store: options.store,
+          client,
+          onState,
+          transports: transportsFor(target.daemonId, target.prefer),
+          ...(signal ? { signal } : {}),
+        }),
+      );
+    },
+
+    async pair(link, o) {
+      const url = o.target === "direct" ? link.directUrl : link.relayUrl;
+      if (!url) throw new TransportError("console.daemon_offline", `The link has no ${o.target} target.`);
+      await assertDialable(url, options.lookup);
+      const daemonId = await daemonIdOf(link.daemonPublicKey);
+      const transport =
+        o.target === "direct"
+          ? directTransport(url, { WebSocket: WebSocket as never })
+          : relayTransport(url, daemonId, {
+              WebSocket: WebSocket as never,
+              ...(link.relayToken ? { token: link.relayToken } : {}),
+            });
+      // Direct gets a fixed budget and is aborted before the relay is tried, so two handshakes never race (4.2).
+      const budget = new AbortController();
+      const timer =
+        o.target === "direct"
+          ? setTimeout(() => budget.abort(new Error("direct attempt timed out")), options.directBudgetMs ?? 3000)
+          : undefined;
+      const signal = o.signal ? AbortSignal.any([o.signal, budget.signal]) : budget.signal;
+      try {
+        const paired = await clientPair(link.text, {
+          identity: o.identity,
+          store: options.store,
+          client,
+          name: o.name,
+          signal,
+          transports: () => [transport],
+        });
+        return {
+          handshake: { daemon: paired.daemon, role: paired.role as "viewer" | "controller", peer_id: paired.peerId },
+          transport: ClientTransport.of(paired),
+          path: paired.via,
+        };
+      } catch (error) {
+        throw toTransportError(error);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+
+    async local() {
+      const home = options.daemonHome ?? process.env.VIEWPORT_HOME ?? path.join(os.homedir(), ".viewport", "daemon");
+      let token: string | undefined;
+      try {
+        token = readPrivateFile(path.join(home, "token"))?.trim();
+      } catch {
+        return undefined; // refused: not 0600 or not ours (DESIGN 4.5 step 1)
+      }
+      if (!token) return undefined;
+      return localSocket(path.join(home, "daemon.sock"), token);
+    },
+  };
+}
+
+/**
+ * The daemon's local socket (wire 1): L3 as WebSocket text frames over a Unix domain socket, bearer token, no
+ * `Origin`. Every result is validated with the daemon's schemas.
+ */
+export async function localSocket(socketPath: string, token: string): Promise<LocalDaemonAccess | undefined> {
+  const ws = new WebSocket(`ws+unix:${socketPath}:/v1/ws`, { headers: { authorization: `Bearer ${token}` } });
+  const opened = await new Promise<boolean>((resolve) => {
+    ws.once("open", () => resolve(true));
+    ws.once("error", () => resolve(false));
+  });
+  if (!opened) return undefined;
+  const pending = new Map<string, { type: RequestType; resolve(v: unknown): void; reject(e: unknown): void }>();
+  let next = 0;
+  ws.on("message", (data) => {
+    const parsed = parseServerMessage(data.toString());
+    if (!parsed.ok || parsed.value?.type !== "result") return;
+    const result = parsed.value;
+    const waiter = pending.get(result.id);
+    if (!waiter) return;
+    pending.delete(result.id);
+    if (!result.ok) {
+      waiter.reject(new DaemonRequestError(result.error));
+      return;
+    }
+    const data_ = ResultData[waiter.type].safeParse(result.data);
+    if (data_.success) waiter.resolve(data_.data);
+    else
+      waiter.reject(
+        new TransportError("channel.protocol_error", `The ${waiter.type} result does not match the schema.`),
+      );
+  });
+  ws.on("close", () => {
+    for (const waiter of pending.values())
+      waiter.reject(new TransportError("console.daemon_offline", "The local socket closed."));
+    pending.clear();
+  });
+  const request = <T extends RequestType>(body: Record<string, unknown> & { type: T }): Promise<ResultDataOf<T>> =>
+    new Promise((resolve, reject) => {
+      const id = `l${++next}`;
+      pending.set(id, { type: body.type, resolve: resolve as (v: unknown) => void, reject });
+      const { type, ...rest } = body;
+      ws.send(JSON.stringify({ type, id, ...rest }));
+    });
+  return {
+    hello: () =>
+      request({ type: "hello", protocols: [PROTOCOL_ID], client: { name: "viewport-console", version: "0.0.0" } }),
+    offer: (body) => request({ type: "pair.offer", ...body }),
+    close: async () => {
+      ws.close();
+    },
+  };
+}

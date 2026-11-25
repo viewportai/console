@@ -19,8 +19,20 @@
   },
   "author": "Viewport <hello@getviewport.com>",
   "homepage": "https://docs.getviewport.com/console",
-  "keywords": ["agents", "control-plane", "approvals", "human-in-the-loop", "daemon", "receipts", "evals"],
-  "files": ["dist", "README.md", "LICENSE"],
+  "keywords": [
+    "agents",
+    "control-plane",
+    "approvals",
+    "human-in-the-loop",
+    "daemon",
+    "receipts",
+    "evals"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "bin": {
     "viewport-console": "./dist/cli/bin.js"
   },
@@ -69,7 +81,6 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
-    "@biomejs/biome": "2.6.9",
     "@types/node": "^22.20.7",
     "@types/ws": "8.18.2",
     "@vitest/coverage-v8": "5.1.2",

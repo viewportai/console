@@ -40,7 +40,11 @@ export async function secretBox(key: string | undefined): Promise<SecretBox> {
     async seal(plaintext, context) {
       const iv = randomBytes(12);
       const ct = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv: iv as Uint8Array<ArrayBuffer>, additionalData: utf8(context) as Uint8Array<ArrayBuffer> },
+        {
+          name: "AES-GCM",
+          iv: iv as Uint8Array<ArrayBuffer>,
+          additionalData: utf8(context) as Uint8Array<ArrayBuffer>,
+        },
         cryptoKey,
         utf8(plaintext) as Uint8Array<ArrayBuffer>,
       );

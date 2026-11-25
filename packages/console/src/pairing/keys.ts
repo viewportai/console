@@ -1,14 +1,11 @@
-import { fromBase64Url, sha256, toBase32, toBase64Url } from "../util/encoding.js";
+import { fingerprint } from "@viewportai/daemon/client";
+import { fromBase64Url, toBase64Url } from "../util/encoding.js";
 
 /**
- * X25519 keys and fingerprints (wire 5.1), browser-safe (WebCrypto only).
- *
- * STAND-IN: `@viewportai/daemon` implements `fingerprint`, `createIdentity` and the canonical-key check in its
- * channel module but exports none of them from a public subpath yet (C2 shipped `decodePairLink` internally; only
- * `./testing` exports `createIdentity`). This file is a faithful copy of wire 5.1 behind the same names. Delete it and
- * import the daemon's when `@viewportai/daemon/client` exports them; `test/pairing.test.ts` pins both against the
- * daemon's fixed test identity.
+ * X25519 keys and fingerprints (wire 5.1). Fingerprints come from the daemon (`@viewportai/daemon/client`
+ * `fingerprint`, C2); this file adds Console's own storage format and the grouped display of wire 5.3.
  */
+export { fingerprint };
 
 /** A static X25519 identity: the raw public key, a WebCrypto private key, and the public key as base64url. */
 export interface KeyIdentity {
@@ -32,12 +29,6 @@ export function isCanonicalX25519(key: Uint8Array): boolean {
   let u = 0n;
   for (let i = 31; i >= 0; i--) u = (u << 8n) | BigInt(key[i]!);
   return u < P;
-}
-
-/** `<prefix>_` + the first 26 characters of lowercase base32(SHA-256(raw public key)): 130 bits. */
-export async function fingerprint(prefix: "vpd" | "vpp", publicKey: Uint8Array): Promise<string> {
-  if (!isCanonicalX25519(publicKey)) throw new TypeError("not a canonical 32-byte X25519 public key");
-  return `${prefix}_${toBase32(await sha256(publicKey)).slice(0, 26)}`;
 }
 
 export const daemonIdOf = (publicKey: Uint8Array): Promise<string> => fingerprint("vpd", publicKey);

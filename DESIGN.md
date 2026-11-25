@@ -523,6 +523,14 @@ reusing the wire's shapes so there is one mental model:
 | Timeline | The session as a trajectory, in the same timeline component as eval runs (section 7.3) | `toTrajectory(events)` from `@viewportai/daemon` (C3) |
 | Events | Raw event log with seq, time, type, JSON | Everything |
 
+Truncated events (approved additive amendment): a `tool_call` whose `args` or `result`, or a `message` whose
+`content`, would push the event past 48 KiB arrives truncated (daemon `a03edfe`, wire 3.7 "Large events"): fields
+shorten in the order content, result, args; strings keep a code-point prefix, `args` becomes `{}`, a non-string
+`result` becomes `null`; the event carries `truncated: true` and `truncated_digests: { content?, result?, args? }`
+(sha256 over the JCS of the original field). Push and `session.events` give identical events. Every view renders it as a labeled "Truncated" chip with the size, the digest (copyable)
+and the kept prefix; the trajectory export keeps the markers. Fetching the full value is v1.1. Truncated values are
+never shown as if complete.
+
 The default view follows the runner's capabilities (`structured_events` -> Conversation, `terminal` -> Terminal).
 "Export trajectory" downloads `trajectory/v1` JSON, ready to become an eval case fixture.
 
@@ -1131,7 +1139,7 @@ are marked `// #region <name>` for docs includes.
 | Example (`examples/ts/<name>/main.ts`) | What it proves |
 |---|---|
 | `pair-local-daemon` | A self-hosted Console in process, a local daemon on an ephemeral port, the local pairing flow, a `fakeRunner` session streamed through Console's live API |
-| `pair-through-relay` (deferred) | A daemon registered on the in-process relay, a pairing link redeemed by Console, fingerprints printed, a session streamed over the relay. Waits for the daemon's `connectRelay` and in-process relay |
+| `pair-through-relay` | A daemon registered on the in-process relay (`createTestRelay`, daemon `2a5bbad`), a pairing link redeemed by Console, fingerprints printed, a session streamed over the relay |
 | `answer-daemon-approval` | A `fakeRunner` step that asks for approval; it appears in the inbox; approved through the client; the session continues; Console's chain verifies |
 | `answer-hitl-approval` | A HITL Gate with a channel pointed at Console; a gated tool call waits; answered in Console; the gate executes with the bound args; both chains verify |
 | `browse-eval-run` | `runCases` with a scripted fake agent writes a results dir; registered as a source; the run, a failing case's invariants and world diff read through Console's API |
