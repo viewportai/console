@@ -142,7 +142,15 @@ export class SourceRegistry implements HitlSourceLookup {
   async add(input: SourceInput): Promise<{ source: SourceRecord; created: boolean; credentials?: HitlCredentials }> {
     if (!SOURCE_KINDS.includes(input.kind))
       throw new ConsoleError("console.invalid_request", `kind is one of ${SOURCE_KINDS.join(", ")}.`);
-    const { name, config } = this.#validate(input);
+    const validated = this.#validate(input);
+    const config = validated.config;
+    const name =
+      input.name !== undefined
+        ? validated.name
+        : validated.name
+            .replace(/^[^A-Za-z0-9]+/, "")
+            .replace(/[^A-Za-z0-9._ -]/g, "-")
+            .slice(0, 64) || input.kind;
     if (!NAME.test(name))
       throw new ConsoleError("console.invalid_request", "name is 1 to 64 letters, digits, space, . _ -.");
     const existing = this.db.get<Row>("SELECT * FROM sources WHERE kind = ? AND name = ?", input.kind, name);

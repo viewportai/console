@@ -104,7 +104,13 @@ const CLI_SCOPES: Scope[] = ["read", "control", "admin"];
 async function cliToken(app: ConsoleApp, home: string): Promise<string> {
   const file = path.join(home, "cli-token");
   const existing = readPrivateFile(file)?.trim();
-  if (existing && (await app.services.auth.authenticate({ headers: new Headers({ authorization: `Bearer ${existing}` }), remoteAddress: undefined })))
+  if (
+    existing &&
+    (await app.services.auth.authenticate({
+      headers: new Headers({ authorization: `Bearer ${existing}` }),
+      remoteAddress: undefined,
+    }))
+  )
     return existing;
   app.services.auth.revokeToken("cli");
   const { token } = await app.services.auth.createToken("cli", CLI_SCOPES, { createdBy: "console:cli" });
@@ -180,7 +186,9 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         case "pair": {
           const result = rest[0] ? await client.daemons.pair(rest[0]) : await client.daemons.pairLocal();
           print(result, () => {
-            io.out(`Paired ${result.daemon.name ?? "daemon"}  ${result.daemon_fingerprint.join(" ")}  ${result.daemon.role}`);
+            io.out(
+              `Paired ${result.daemon.name ?? "daemon"}  ${result.daemon_fingerprint.join(" ")}  ${result.daemon.role}`,
+            );
             io.out(`This Console  ${result.console_fingerprint.join(" ")}`);
             for (const warning of result.warnings) io.err(`warning: ${warning}`);
           });
@@ -189,14 +197,18 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         case "daemons": {
           if (rest[0] === "rm" && rest[1]) {
             const result = await client.daemons.remove(rest[1]);
-            print(result, () => io.out(result.left ? "Removed." : `Removed here. The daemon was offline; on it run: ${result.command}`));
+            print(result, () =>
+              io.out(result.left ? "Removed." : `Removed here. The daemon was offline; on it run: ${result.command}`),
+            );
             return 0;
           }
           const daemons = await client.daemons.list();
           print(daemons, () => {
             if (daemons.length === 0) io.out("No paired daemons. Run `viewport-console pair`.");
             for (const d of daemons)
-              io.out(`${d.connection.status.padEnd(9)} ${(d.name ?? "-").padEnd(16)} ${formatFingerprint(d.daemon_id)}  ${d.role}`);
+              io.out(
+                `${d.connection.status.padEnd(9)} ${(d.name ?? "-").padEnd(16)} ${formatFingerprint(d.daemon_id)}  ${d.role}`,
+              );
           });
           return 0;
         }
@@ -226,7 +238,9 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         case "receipts": {
           if (rest[0] === "anchor") {
             const anchor = await client.receipts.anchor();
-            print(anchor, () => io.out(anchor ? `${anchor.digest}  seq ${anchor.seq}  ${anchor.at}` : "The chain is empty."));
+            print(anchor, () =>
+              io.out(anchor ? `${anchor.digest}  seq ${anchor.seq}  ${anchor.at}` : "The chain is empty."),
+            );
             return 0;
           }
           const result = await client.receipts.verify();
@@ -241,7 +255,9 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         }
         case "identity": {
           if (rest[0] === "rotate") {
-            io.err("Rotating the identity means pairing every daemon again; stop Console and use the library API (identity rotate is v1 manual).");
+            io.err(
+              "Rotating the identity means pairing every daemon again; stop Console and use the library API (identity rotate is v1 manual).",
+            );
             return 2;
           }
           const identity = await client.identity();
@@ -289,9 +305,17 @@ async function sources(
       kind === "evals" && rest[2]
         ? { kind: "evals" as const, dir: path.resolve(io.cwd, rest[2]), ...(flags.name ? { name: flags.name } : {}) }
         : kind === "receipts" && rest[2]
-          ? { kind: "receipts" as const, path: path.resolve(io.cwd, rest[2]), ...(flags.name ? { name: flags.name } : {}) }
+          ? {
+              kind: "receipts" as const,
+              path: path.resolve(io.cwd, rest[2]),
+              ...(flags.name ? { name: flags.name } : {}),
+            }
           : kind === "hitl" && flags.name
-            ? { kind: "hitl" as const, name: flags.name, ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}) }
+            ? {
+                kind: "hitl" as const,
+                name: flags.name,
+                ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}),
+              }
             : undefined;
     if (!input) {
       io.err("Usage: sources add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>]");
@@ -337,19 +361,28 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
     if (flags.pair && app.services.config.auto_pair) {
       try {
         const paired = await app.daemons.pairLocal();
-        io.out(`Paired this machine's daemon  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}`);
+        io.out(
+          `Paired this machine's daemon  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}`,
+        );
         io.out("Undo: viewport-console daemons rm <id>, or run with --no-pair.");
         for (const warning of paired.warnings) io.err(`warning: ${warning}`);
       } catch (error) {
-        if (!isConsoleError(error, "console.not_found")) io.err(`Could not pair the local daemon: ${(error as Error).message}`);
+        if (!isConsoleError(error, "console.not_found"))
+          io.err(`Could not pair the local daemon: ${(error as Error).message}`);
       }
     }
     if (flags.sources) {
       const evals = path.join(io.cwd, ".viewport", "evals", "runs");
       const receipts = path.join(io.cwd, ".viewport", "receipts.jsonl");
       const shown: string[] = [];
-      if (fs.existsSync(evals)) shown.push((await app.sources.add({ kind: "evals", dir: evals }), "./.viewport/evals/runs"));
-      if (fs.existsSync(receipts)) shown.push((await app.sources.add({ kind: "receipts", path: receipts }), "./.viewport/receipts.jsonl"));
+      if (fs.existsSync(evals)) {
+        await app.sources.add({ kind: "evals", dir: evals });
+        shown.push("./.viewport/evals/runs");
+      }
+      if (fs.existsSync(receipts)) {
+        await app.sources.add({ kind: "receipts", path: receipts });
+        shown.push("./.viewport/receipts.jsonl");
+      }
       if (shown.length) io.out(`Showing ${shown.join(" and ")}`);
     }
     if (app.services.auth.mode === "local") {
@@ -368,8 +401,20 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
 function up(home: string, flags: Flags, io: CliIO): number {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const log = fs.openSync(path.join(home, "console.log"), "a", 0o600);
-  const args = [process.argv[1]!, "serve", "--no-open", "--home", home, ...(flags.port ? ["--port", flags.port] : []), ...(flags.pair ? [] : ["--no-pair"])];
-  const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log], env: io.env as NodeJS.ProcessEnv });
+  const args = [
+    process.argv[1]!,
+    "serve",
+    "--no-open",
+    "--home",
+    home,
+    ...(flags.port ? ["--port", flags.port] : []),
+    ...(flags.pair ? [] : ["--no-pair"]),
+  ];
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: ["ignore", log, log],
+    env: io.env as NodeJS.ProcessEnv,
+  });
   child.unref();
   io.out(`Started (pid ${child.pid}). Logs: viewport-console logs`);
   return 0;

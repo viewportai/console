@@ -31,6 +31,7 @@ export {
   inProcessDaemon,
   inProcessNetwork,
 } from "./daemons/in-process.js";
+export type { Lookup } from "./daemons/ssrf.js";
 export {
   type ConnectionState,
   type DaemonNetwork,

@@ -2,3 +2,8 @@ packages:
   - packages/*
 onlyBuiltDependencies:
   - esbuild
+# Until these are published, they resolve to the sibling checkouts (FOUNDATIONS 10.1, leads-brief CI layout).
+overrides:
+  "@viewportai/core": "link:../core/ts"
+  "@viewportai/hitl": "link:../hitl/ts"
+  "@viewportai/daemon": "link:../_work/m5/daemon"

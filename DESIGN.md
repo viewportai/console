@@ -1363,6 +1363,58 @@ the L3 level (the 15.2 adapter, widened): `inProcessDaemon(supervisor)` now (the
 validated with the daemon's zod schemas), the daemon's own client over Direct and Relay when it lands. Network
 pairing (the handshake) and the `pair-through-relay` example wait for it; everything else runs end to end.
 
+## Build amendments
+
+Shapes the backend build (packages/console) found better than, or needed beyond, the text above. Each has its
+reason.
+
+1. **Two `DaemonNetwork` implementations behind one `DaemonTransport`.** `clientNetwork()` is the daemon's own
+   client (Direct and Relay through `defaultTransports` order, direct with a 3 s budget aborted before relay, the
+   local Unix socket for 4.5) with Console's `daemons` table as its `PairedDaemonStore` (C1). `inProcessDaemon()`
+   stays for tests and examples. `describeDaemonTransport` runs the same 14 cases against in-process, Direct and
+   Relay. Reason: the daemon client landed during the build (`f439ac7` to `2a5bbad`), so the 15.2 adapter became a
+   plain seam.
+2. **Routes added to section 12:** `POST /api/v1/login {token}` (the local exchange of 3.5 needs a route; it
+   requires Console's `Origin`), `POST /api/v1/logout`, `POST /api/v1/login/links` (admin; `viewport-console open`
+   against a running server), `POST /api/v1/daemons/preview {link}` (the confirmation data of 4.4, computed on the
+   server so the browser needs no key code), `POST /api/v1/receipts/anchor` (admin; 8.1), `GET /api/v1/identity`,
+   `GET /api/v1/doctor` (admin). Reason: each is a step the design describes without naming its endpoint.
+3. **HITL source creation returns `webhook: { url, secret }` beside `console_url`.** The plain `webhook` channel
+   (6.1 integration 1) works today and needs exactly these; `console_url` waits for H4.
+4. **Receipts are per-tenant chains.** Console's own store keeps one hash chain per tenant plus the default chain,
+   on HITL's `ReceiptStore` interface (`head(chain)`, `read({ chain })`, `chains()`), and external JSONL files are
+   read the same way. `GET .../verify` verifies every visible chain and returns `chains[]`; `?tenant=` narrows it.
+   Control actions use HITL's `operatorAction` (H1 landed). Every Console entry carries `op_id` for 3.7. Reason:
+   HITL shipped per-tenant chains (CR-HITL-6) during the build and 3.8 asks for separately verified chains.
+5. **Live WebSocket: `Origin` is checked when present, not required.** The single-use ticket, minted with a bearer
+   token, authenticates the upgrade. Reason: `connect()` from Node scripts (1.4 `inbox.watch()`) sends no `Origin`,
+   and the ticket already defeats cross-site use.
+6. **Proxy identities without a user record get 403** unless `auth.default_role` is set. Reason: the design names
+   users explicitly (3.3 `users:`); silently admitting any proven identity would widen access by default.
+7. **HITL edits are offered only when the request says `redacted: false`.** Until H6 lands Console cannot tell
+   redacted args from real ones, and an edit replaces the whole args (6.3 step 2), so `can_edit` stays false.
+8. **HITL answer retries keep the body bytes and the message id; the signature is made per attempt.** Standard
+   Webhooks signs the timestamp, which must sit inside the gate's 5 minute window, so a retry after 5 minutes with
+   the first signature would be refused. The gate dedupes by `webhook-id`, which is unchanged.
+9. **Inbox item extras:** `answerable` and `blocked { code: loading | digest_mismatch | no_reply_channel |
+   action_changed }` make "cannot be answered now" explicit (6.4), `args_fetched` marks a verified full action,
+   `decision.actor` keeps the daemon's echoed claim apart from `decision.by`.
+10. **SessionInfo is a summary (wire 3.6 "Size", daemon `01e0083`).** When `pending_approvals_count` exceeds the
+    entries shown, the inbox collects every open approval from `approval_requested` minus `approval_resolved`
+    events; any `args_truncated` entry goes through `approval.get` before it can be answered.
+11. **Outbox expiry uses the daemon's clock**, corrected by the skew measured with `ping` (4.6), so a skewed host
+    neither drops a valid answer nor sends an expired one.
+12. **SSRF guard per target, right before dialing it.** An unresolvable or forbidden relay URL no longer blocks a
+    good direct target in the same link (4.2).
+13. **Session control dedupes `request_id` per principal for 10 minutes** (3.7) and the API refuses `env` on start
+    (5.4). `identity rotate` stays manual in v1: the CLI explains instead of rotating (4.1).
+14. **Tests share one clock.** `createTestConsole()` exposes `tc.clock`; a test supervisor that must time out with
+    it is created with `createTestSupervisor({ clock: tc.clock })`. Reason: two FakeClocks would never agree.
+15. **Coverage gate:** lines, statements and functions 90%, branches 75% (77% today). Reason: many branches are
+    defensive paths for malformed peers; they are tested where a peer can reach them.
+16. **Dependencies:** `@viewportai/core`, `hitl` and `daemon` are declared by version with pnpm workspace overrides
+    to the sibling checkouts, as HITL does, so `publint` passes and release tooling has nothing to rewrite.
+
 ## Build status
 
 - [x] Repository created (local, Apache-2.0, no remote), SECURITY.md from the shared template
@@ -1372,5 +1424,23 @@ pairing (the handshake) and the `pair-through-relay` example wait for it; everyt
 - [x] Adversarial review, findings applied
 - [x] Wire requests W1 to W12 adopted by the daemon (`557c845`); design updated against it
 - [x] Client requests C1 to C4 and D1 accepted by the daemon (C2 shipped); Console builds on adapters until the rest land (15.2)
-- [ ] HITL requests H1 to H7 answered by the HITL lead
-- [ ] Build: blocked until the wire contract passes its review
+- [ ] HITL requests H1 to H7 answered by the HITL lead (H1 operator_action and H3 crypto subpath shipped; per-tenant
+      file chains shipped; H2, H4 to H7 open)
+- [x] Build, backend slice (packages/console, `make check` green, 115 tests, lines 92%):
+  - [x] Scaffold: pnpm workspace, strict tsconfig, biome, Makefile, tsup subpaths `.`, `./client`, `./testing`,
+        `./testing/vitest`, bin `viewport-console`, hygiene files, CI workflows (CI layout)
+  - [x] Store: node:sqlite WAL, migrations, home rules and lock, sealed secrets, identity (keychain or identity.json)
+  - [x] Auth: local sign-in, bearer sessions, tickets, Origin/Host/Sec-Fetch-Site, tailscale, cloudflare-access,
+        header proofs, named scoped tokens, roles, tenant scope
+  - [x] DaemonTransport, inProcessDaemon, clientNetwork (Direct, Relay, local socket), contract suite on all three
+  - [x] DaemonHub: presence cache, on-demand subscriptions with linger, lag and hole fill, compaction, quotas, redact
+  - [x] Pairing flows A to C, SSRF guard, ambiguous outcome resume, unpair with peer.leave
+  - [x] Inbox: daemon and HITL items, approval.get for truncated actions, SessionInfo summaries, durable outbox
+  - [x] Sources: evals static serving (7.2), receipts (per-tenant chains), JSONL trajectories with stitching,
+        hitl hooks; hitl_store and Postgres trajectories as not-implemented readers (H2, H8, K1)
+  - [x] HTTP API (section 12 plus amendments), live gateway with backpressure, typed client, CLI, createTestConsole,
+        vitest matchers
+  - [x] At-least-once table (3.7) implemented and tested
+- [ ] Build, web UI slice (packages/web)
+- [ ] Build, examples and docs slice
+- [ ] Adversarial review of the build

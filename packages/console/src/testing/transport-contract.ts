@@ -1,3 +1,4 @@
+import type { Runner } from "@viewportai/daemon";
 import { actionDigest, canonicalAction, type Push, type SessionInfo } from "@viewportai/daemon/protocol";
 import { callTool, exit, fakeRunner, say, type TestSupervisor, waitForInput } from "@viewportai/daemon/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,8 +18,40 @@ export interface TransportHarnessOptions {
   role: "viewer" | "controller";
 }
 
+/** A runner that asks for `n` approvals at once, then reports a huge error (wire 3.6 and 3.7 cases). */
+export function burstRunner(name: string, n: number): Runner {
+  return {
+    name,
+    probe: async () => ({
+      name,
+      available: true,
+      capabilities: { terminal: false, approvals: true, structured_events: true, resume: false, updated_input: false },
+    }),
+    start: async (_spec, io) => {
+      let finish: (exit: { exitCode: number | null; signal: string | null }) => void = () => {};
+      const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve) => {
+        finish = resolve;
+      });
+      io.setStatus("running");
+      io.emit({ type: "error", error: { code: "runner.noisy", message: "e".repeat(60_000) } });
+      void Promise.all(
+        Array.from({ length: n }, (_, i) =>
+          io.requestApproval({ tool_name: "Bash", args: { command: `echo ${i}` } }, { reason: "r".repeat(3000) }),
+        ),
+      ).then(() => finish({ exitCode: 0, signal: null }));
+      return {
+        input: async () => {},
+        interrupt: async () => {},
+        stop: async () => finish({ exitCode: null, signal: "SIGTERM" }),
+        exited,
+      };
+    },
+  };
+}
+
 /** The runners every contract test can start. */
 export const contractRunners = () => [
+  burstRunner("burst", 10),
   fakeRunner("chat", [say("hello"), waitForInput(), say("done"), exit(0)]),
   fakeRunner("gated", [callTool("Bash", { command: "ls" }, { approval: true }), exit(0)]),
   fakeRunner("big", [callTool("Write", { content: "x".repeat(20_000) }, { approval: true }), exit(0)]),
@@ -244,6 +277,32 @@ export function describeDaemonTransport(
       const strip = (p: Push) =>
         p.type === "event" ? { session_id: p.session_id, seq: p.seq, at: p.at, event: p.event } : p;
       expect(listed).toEqual(pushed.map(strip));
+    });
+
+    it("keeps SessionInfo a summary: 8 oldest approvals, a count, cut reasons, and a shortened large error", async () => {
+      const { t, pushes } = await setup();
+      const { session } = await start(t, "burst");
+      const summary = await until(async () => {
+        const { sessions } = await t.request({ type: "sessions.list", pending_approvals: true });
+        const found = sessions.find((s) => s.id === session.id);
+        return found && found.pending_approvals.length === 8 ? found : undefined;
+      });
+      expect(summary.pending_approvals_count).toBe(10);
+      expect([...(summary.pending_approvals[0]!.reason ?? "")].length).toBe(1024);
+      expect(new TextEncoder().encode(JSON.stringify(summary)).byteLength).toBeLessThanOrEqual(24 * 1024);
+      await t.request({ type: "session.subscribe", session_id: session.id, after_seq: 0 });
+      const error = await until(() =>
+        pushes.find((p) => p.type === "event" && p.session_id === session.id && p.event.type === "error"),
+      );
+      if (error.type !== "event" || error.event.type !== "error") throw new Error("expected an error event");
+      const shaped = error.event as {
+        error: { message: string };
+        truncated?: true;
+        truncated_digests?: Record<string, string>;
+      };
+      expect([...shaped.error.message].length).toBeLessThanOrEqual(1024);
+      expect(shaped.truncated).toBe(true);
+      expect(Object.keys(shaped.truncated_digests ?? {})).toContain("error.message");
     });
 
     it("enforces the peer role: a viewer cannot control", async () => {

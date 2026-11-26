@@ -213,8 +213,9 @@ export class Inbox {
   }
 
   async #reconcileSession(daemonId: string, session: SessionInfo): Promise<void> {
-    const open = new Set(session.pending_approvals.map((p) => p.approval_id));
-    for (const pending of session.pending_approvals) await this.#upsertDaemon(daemonId, session, pending);
+    const pendings = await this.#openApprovals(daemonId, session);
+    const open = new Set(pendings.map((p) => p.approval_id));
+    for (const pending of pendings) await this.#upsertDaemon(daemonId, session, pending);
     const rows = this.o.db.all<{ key: string }>(
       "SELECT key FROM inbox WHERE source_id = ? AND status = 'pending' AND source_kind = 'daemon'",
       daemonId,
@@ -227,8 +228,11 @@ export class Inbox {
   }
 
   async #reconcileDaemon(daemonId: string, sessions: SessionInfo[]): Promise<void> {
-    const open = new Set(sessions.flatMap((s) => s.pending_approvals.map((p) => p.approval_id)));
-    for (const session of sessions) await this.#reconcileSession(daemonId, session);
+    const open = new Set<string>();
+    for (const session of sessions) {
+      for (const p of await this.#openApprovals(daemonId, session)) open.add(p.approval_id);
+      await this.#reconcileSession(daemonId, session);
+    }
     const rows = this.o.db.all<{ key: string }>(
       "SELECT key FROM inbox WHERE source_id = ? AND status = 'pending' AND source_kind = 'daemon'",
       daemonId,
@@ -237,6 +241,47 @@ export class Inbox {
       const stored = this.#load(key)!;
       if (!open.has(stored.item.approval_id)) await this.#resolveDaemon(daemonId, stored);
     }
+  }
+
+  /**
+   * Every open approval of a session. `SessionInfo` is a summary on the wire (3.6 "Size"): it lists the 8 oldest and
+   * carries `pending_approvals_count` when more are open. Then Console collects them from the session's
+   * `approval_requested` events minus its `approval_resolved` ones (DESIGN 6.1).
+   */
+  async #openApprovals(daemonId: string, session: SessionInfo): Promise<PendingApprovalInfo[]> {
+    const shown = session.pending_approvals;
+    const total = session.pending_approvals_count ?? shown.length;
+    if (total <= shown.length || !this.o.hub.isOnline(daemonId)) return shown;
+    const requested = new Map<string, PendingApprovalInfo>();
+    const resolved = new Set<string>();
+    let after = 0;
+    for (let page = 0; page < 200; page++) {
+      const result = await this.o.hub
+        .request(daemonId, { type: "session.events", session_id: session.id, after_seq: after, limit: 5000 })
+        .catch(() => undefined);
+      if (!result) return shown;
+      for (const record of result.events) {
+        const e = record.event;
+        if (e.type === "approval_requested")
+          requested.set(e.approval_id, {
+            approval_id: e.approval_id,
+            action: e.action,
+            ...(e.args_truncated ? { args_truncated: true as const } : {}),
+            action_digest: e.action_digest,
+            ...(e.reason !== undefined ? { reason: e.reason } : {}),
+            requested_at: record.at,
+            expires_at: e.expires_at,
+          });
+        else if (e.type === "approval_resolved") resolved.add(e.approval_id);
+      }
+      if (!result.more || result.events.length === 0) break;
+      after = result.events.at(-1)!.seq;
+    }
+    const open = [...requested.values()].filter((p) => !resolved.has(p.approval_id));
+    // Entries the summary showed win: they are the daemon's current view (and may carry inline args).
+    const byId = new Map(open.map((p) => [p.approval_id, p]));
+    for (const p of shown) byId.set(p.approval_id, p);
+    return [...byId.values()];
   }
 
   async #upsertDaemon(daemonId: string, session: SessionInfo, pending: PendingApprovalInfo): Promise<void> {
@@ -606,7 +651,9 @@ export class Inbox {
     try {
       const row = this.#row(id);
       if (row?.state !== "pending") return;
-      if (Date.parse(row.expires_at) <= this.o.clock.now())
+      // Expiry is the source's clock: correct a daemon's by its measured skew (DESIGN 4.6).
+      const sourceNow = this.o.clock.now() + (row.kind === "daemon" ? this.o.hub.skew(row.target) : 0);
+      if (Date.parse(row.expires_at) <= sourceNow)
         return this.#undelivered(row, {
           code: "console.source_unreachable",
           message: "Not delivered before the approval expired.",

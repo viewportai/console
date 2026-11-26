@@ -4,7 +4,9 @@ import { runCli } from "./main.js";
 
 const openUrl = (url: string): void => {
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-  spawn(command, [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+  spawn(command, [url], { stdio: "ignore", detached: true })
+    .on("error", () => {})
+    .unref();
 };
 
 const untilSignal = () =>

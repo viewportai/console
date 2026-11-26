@@ -24,7 +24,7 @@ test: node-version
 
 build: node-version
 	cd $(PKG) && $(PNPM) exec tsup
-	cd $(PKG) && $(PNPM) exec publint
+	cd $(PKG) && $(PNPM) exec publint --pack npm
 	cd $(PKG) && $(PNPM) exec attw --pack . --profile esm-only
 
 examples:

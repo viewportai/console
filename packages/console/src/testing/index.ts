@@ -32,6 +32,8 @@ export {
   inProcessNetwork,
 } from "../daemons/in-process.js";
 export {
+  burstRunner,
+  contractRunners,
   describeDaemonTransport,
   type TransportHarness,
   type TransportHarnessOptions,

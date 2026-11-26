@@ -60,9 +60,9 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "@viewportai/core": "link:../../../core/ts",
-    "@viewportai/daemon": "link:../../../_work/m5/daemon",
-    "@viewportai/hitl": "link:../../../hitl/ts",
+    "@viewportai/core": "^0.1.0",
+    "@viewportai/daemon": "^0.32.0-0",
+    "@viewportai/hitl": "^0.1.0",
     "hono": "^4.13.22",
     "jose": "^6.2.18",
     "ws": "^8.23.0",

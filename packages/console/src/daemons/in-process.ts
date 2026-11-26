@@ -9,12 +9,12 @@ import {
   DEFAULT_LIST_LIMIT,
   DEFAULT_PAIR_TTL_MS,
   type ErrorShape,
-  MAX_INLINE_ARGS_BYTES,
   MAX_LIST_LIMIT,
   MAX_MESSAGE_BYTES,
   MAX_REQUEST_ID_LENGTH,
   type PeerInfo,
   type PeerRole,
+  type PendingApprovalInfo,
   PROTOCOL_ID,
   type Push,
   parseRequest,
@@ -148,20 +148,96 @@ const RESULT_OVERHEAD = utf8Length(
   JSON.stringify({ type: "result", id: MESSAGE_ID_PLACEHOLDER, ok: true, data: { more: false } }),
 );
 
-/** WIRE GAP (3.8 step 9): the library keeps full args; the wire sends `{}` and `args_truncated` above 16 KiB. */
-function truncateAction<T extends { action: Action; args_truncated?: true }>(value: T): T {
-  let fits: boolean;
+/**
+ * WIRE GAP (wire 3.6 "Size", daemon 5d2a278): a `SessionInfo` on the wire is at most 24 KiB: the 8 oldest pending
+ * entries (with `pending_approvals_count` when more are open), each with args inline up to 2 KiB of JCS and `reason`
+ * cut to 1024 code points; then `error.message`, `name`, `cwd` cut; then `attributes` dropped with
+ * `attributes_truncated`. STAND-IN: a faithful copy of the daemon's `shapeInfo` (src/server/wire.ts), which is not
+ * exported yet; import it when it is, so the two cannot drift.
+ */
+const MAX_SESSION_INFO_BYTES = 24 * 1024;
+const MAX_INFO_PENDING = 8;
+const MAX_INFO_ARGS_BYTES = 2 * 1024;
+const CUT_CODE_POINTS = 1024;
+const LAST_RESORT_CODE_POINTS = 128;
+
+const cut = (text: string, points: number): string => {
+  if (text.length <= points) return text;
+  const all = [...text];
+  return all.length <= points ? text : all.slice(0, points).join("");
+};
+const jcsBytes = (value: unknown): number => {
   try {
-    fits = utf8Length(canonicalize(value.action.args)) <= MAX_INLINE_ARGS_BYTES;
+    return utf8Length(canonicalize(value));
   } catch {
-    fits = false; // not JCS-encodable: never inline what cannot be digested the same way twice
+    return Number.POSITIVE_INFINITY;
   }
-  if (fits) return value;
-  return { ...value, action: { ...value.action, args: {} }, args_truncated: true };
+};
+const jsonBytes = (value: unknown): number => utf8Length(JSON.stringify(value));
+const byRequest = (a: PendingApprovalInfo, b: PendingApprovalInfo): number =>
+  a.requested_at < b.requested_at
+    ? -1
+    : a.requested_at > b.requested_at
+      ? 1
+      : a.approval_id < b.approval_id
+        ? -1
+        : a.approval_id > b.approval_id
+          ? 1
+          : 0;
+
+function infoPending(pending: PendingApprovalInfo): PendingApprovalInfo {
+  const small = jcsBytes(pending.action.args) <= MAX_INFO_ARGS_BYTES;
+  return {
+    ...pending,
+    ...(small ? {} : { action: { ...pending.action, args: {} }, args_truncated: true as const }),
+    ...(pending.reason === undefined ? {} : { reason: cut(pending.reason, CUT_CODE_POINTS) }),
+  };
 }
 
 function wireSession(info: SessionInfo): SessionInfo {
-  return { ...info, pending_approvals: info.pending_approvals.map((p) => truncateAction(p)) };
+  const all = [...info.pending_approvals].sort(byRequest);
+  let out: SessionInfo = {
+    ...info,
+    pending_approvals: all.slice(0, MAX_INFO_PENDING).map(infoPending),
+    ...(all.length > MAX_INFO_PENDING ? { pending_approvals_count: all.length } : {}),
+  };
+  if (jsonBytes(out) <= MAX_SESSION_INFO_BYTES) return out;
+  out = {
+    ...out,
+    ...(out.error ? { error: { ...out.error, message: cut(out.error.message, CUT_CODE_POINTS) } } : {}),
+    ...(out.name === undefined ? {} : { name: cut(out.name, CUT_CODE_POINTS) }),
+    cwd: cut(out.cwd, CUT_CODE_POINTS),
+  };
+  if (jsonBytes(out) <= MAX_SESSION_INFO_BYTES) return out;
+  if (out.attributes !== undefined) {
+    const { attributes: _dropped, ...rest } = out;
+    out = { ...rest, attributes_truncated: true } as SessionInfo;
+    if (jsonBytes(out) <= MAX_SESSION_INFO_BYTES) return out;
+  }
+  const short = (text: string) => cut(text, LAST_RESORT_CODE_POINTS);
+  const { details: _details, ...error } = out.error ?? { code: "", message: "" };
+  out = {
+    ...out,
+    runner: short(out.runner),
+    cwd: short(out.cwd),
+    ...(out.name === undefined ? {} : { name: short(out.name) }),
+    ...(typeof out.signal === "string" ? { signal: short(out.signal) } : {}),
+    ...(out.agent_session_id === undefined ? {} : { agent_session_id: short(out.agent_session_id) }),
+    ...(out.error ? { error: { ...error, code: short(error.code), message: short(error.message) } } : {}),
+    pending_approvals: out.pending_approvals.map((p) => ({
+      ...p,
+      action: {
+        ...p.action,
+        tool_name: short(p.action.tool_name),
+        ...(p.action.call_id === undefined ? {} : { call_id: short(p.action.call_id) }),
+      },
+      ...(p.reason === undefined ? {} : { reason: short(p.reason) }),
+    })),
+  };
+  while (jsonBytes(out) > MAX_SESSION_INFO_BYTES && out.pending_approvals.length > 1) {
+    out = { ...out, pending_approvals: out.pending_approvals.slice(0, -1), pending_approvals_count: all.length };
+  }
+  return out;
 }
 
 /** The wire record of a stored event: the daemon's own shaping (3.8 truncation, 3.7 large events). */

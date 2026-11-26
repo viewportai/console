@@ -109,7 +109,8 @@ export const MIGRATIONS: readonly string[] = [
   );
 
   CREATE TABLE receipts (
-    seq INTEGER PRIMARY KEY,
+    chain TEXT NOT NULL,
+    seq INTEGER NOT NULL,
     id TEXT NOT NULL UNIQUE,
     op_id TEXT UNIQUE,
     kind TEXT NOT NULL,
@@ -118,9 +119,11 @@ export const MIGRATIONS: readonly string[] = [
     by TEXT,
     at TEXT NOT NULL,
     entry_digest TEXT NOT NULL,
-    entry TEXT NOT NULL
+    entry TEXT NOT NULL,
+    PRIMARY KEY (chain, seq)
   );
   CREATE INDEX receipts_by_approval ON receipts (approval_id);
+  CREATE INDEX receipts_by_at ON receipts (at, id);
 
   CREATE TABLE users (
     id TEXT PRIMARY KEY,

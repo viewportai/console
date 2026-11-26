@@ -524,7 +524,9 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     return c.json({ receipts });
   });
 
-  app.get("/api/v1/sources/:source_id/verify", async (c) => c.json(await s.receipts.verify(c.req.param("source_id"))));
+  app.get("/api/v1/sources/:source_id/verify", async (c) =>
+    c.json(await s.receipts.verify(c.req.param("source_id"), who(c), c.req.query("tenant") || undefined)),
+  );
 
   app.post("/api/v1/receipts/anchor", async (c) => {
     admin(c);

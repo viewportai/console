@@ -68,12 +68,13 @@ export class Pairing {
   async pair(text: string): Promise<PairResult> {
     const link = this.#parse(text);
     const daemonId = await daemonIdOf(link.daemonPublicKey);
-    for (const url of [link.directUrl, link.relayUrl]) if (url) await assertDialable(url, this.o.lookup);
     const targets = (["direct", "relay"] as const).filter((t) => (t === "direct" ? link.directUrl : link.relayUrl));
     let lastError: unknown;
     for (const target of targets) {
       let channel: PairChannel;
       try {
+        // Checked per target, right before dialing it: a forbidden or unresolvable one is skipped, not fatal.
+        await assertDialable((target === "direct" ? link.directUrl : link.relayUrl)!, this.o.lookup);
         channel = await this.o.hub.network.pair(link, { identity: this.o.identity, name: this.name, target });
       } catch (error) {
         lastError = error;

@@ -407,15 +407,23 @@ export class ConsoleClient {
       } = {},
     ) =>
       (await this.request<{ receipts: Receipt[] }>("GET", `/api/v1/sources/${enc(id)}/receipts`, { query })).receipts,
-    verify: (id: string) =>
+    /** Verify every visible chain of a source (one per tenant, plus the default), or one tenant's. */
+    verify: (id: string, query: { tenant?: string } = {}) =>
       this.request<{
         ok: boolean;
         count: number;
         head: { seq: number; digest: string } | null;
         error?: { seq: number; reason: string };
+        chains: {
+          chain: string | null;
+          ok: boolean;
+          count: number;
+          head: { seq: number; digest: string } | null;
+          error?: { seq: number; reason: string };
+        }[];
         anchor_checked: boolean;
         command: string | null;
-      }>("GET", `/api/v1/sources/${enc(id)}/verify`),
+      }>("GET", `/api/v1/sources/${enc(id)}/verify`, { query }),
   };
 
   readonly receipts = {
