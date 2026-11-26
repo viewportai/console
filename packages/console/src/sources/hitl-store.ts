@@ -30,12 +30,14 @@ export async function openHitlStore(target: string): Promise<HitlStore> {
 export class HitlStores {
   readonly #open = new Map<string, Promise<HitlStore>>();
 
+  /** `target` resolves where a source reads from (its sealed DSN or its path). */
+  constructor(private readonly target: (source: SourceRecord) => Promise<string>) {}
+
   /** The store behind a `hitl_store` source or a receipts source registered with `store`. */
   get(source: SourceRecord): Promise<HitlStore> {
-    const target = String(source.config.dsn ?? source.config.path ?? source.config.store);
     let store = this.#open.get(source.id);
     if (!store) {
-      store = openHitlStore(target);
+      store = this.target(source).then(openHitlStore);
       store.catch(() => this.#open.delete(source.id));
       this.#open.set(source.id, store);
     }

@@ -33,6 +33,15 @@ jobs:
           ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
       - uses: actions/checkout@v4
         with: { repository: viewportai/evals, path: evals, ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}" }
+      # 2026-11-25: @viewportai/evals-viewer lives on the evals repo's viewer/main branch until it merges into
+      # m1/evals; packages/web links it at ../evals-viewer/viewer, the same path as the local worktree. Once merged,
+      # check out evals once and point the link at evals/viewer.
+      - uses: actions/checkout@v4
+        with:
+          repository: viewportai/evals
+          ref: viewer/main
+          path: evals-viewer
+          ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}"
       - uses: actions/setup-node@v4
         with:
           node-version: "${{ matrix.node }}"
@@ -46,6 +55,9 @@ jobs:
         working-directory: hitl/ts
       - run: corepack pnpm install && corepack pnpm exec tsup
         working-directory: _work/m5/daemon
+      # The viewer is built before the web UI bundles it (make web-build checks its dist is not older than src).
+      - run: corepack pnpm install && corepack pnpm --dir viewer run build
+        working-directory: evals-viewer
       - run: make setup
         working-directory: console
       - run: make check

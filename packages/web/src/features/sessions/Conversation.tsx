@@ -275,7 +275,9 @@ function Row({ row, daemonId }: { row: ConversationRow; daemonId: string }) {
               </p>
             </Labeled>
           )}
-          <p className="font-mono text-[11px] text-faint">call {row.call_id}</p>
+          <p className="font-mono text-[11px] text-faint">
+            call <Visible text={row.call_id} />
+          </p>
         </Step>
       );
     }

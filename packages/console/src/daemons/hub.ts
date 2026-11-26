@@ -33,6 +33,22 @@ export const LINGER_MS = 60_000;
 export const REQUEST_TIMEOUT_MS = 30_000;
 /** Requests Console keeps in flight per daemon connection (the daemon's cap is 32, wire 3.3). */
 export const MAX_IN_FLIGHT = 8;
+/** Answers and control get their own lane, so no read can starve them; 8 + 4 stays well under the daemon's 32. */
+export const MAX_PRIORITY_IN_FLIGHT = 4;
+const PRIORITY_REQUESTS = new Set<RequestType>([
+  "approval.respond",
+  "session.start",
+  "session.input",
+  "session.resize",
+  "session.interrupt",
+  "session.stop",
+  "peer.leave",
+  "hello",
+  "ping",
+]);
+/** The largest full action Console fetches with `approval.get`, and the most chunks it asks for. */
+export const MAX_APPROVAL_BYTES = 8 * 1024 * 1024;
+export const MAX_APPROVAL_CHUNKS = 512;
 /** Per-daemon cap on cached sessions (DESIGN 3.3). */
 export const MAX_SESSIONS_PER_DAEMON = 10_000;
 
@@ -66,6 +82,9 @@ class DaemonConnection {
   /** Requests in flight and those waiting for a slot: the daemon stops reading at 32 per connection (wire 3.3). */
   inFlight = 0;
   readonly waiting: (() => void)[] = [];
+  /** The priority lane: answers and control never wait behind reads (review M3). */
+  priorityInFlight = 0;
+  readonly priorityWaiting: (() => void)[] = [];
 
   constructor(
     readonly daemonId: string,
@@ -382,8 +401,15 @@ export class DaemonHub {
     body: RequestBody<T>,
     options?: RequestOptions,
   ): Promise<ResultDataOf<T>> {
-    if (connection.inFlight >= MAX_IN_FLIGHT) await new Promise<void>((resolve) => connection.waiting.push(resolve));
-    connection.inFlight++;
+    const priority = PRIORITY_REQUESTS.has(body.type);
+    if (priority) {
+      if (connection.priorityInFlight >= MAX_PRIORITY_IN_FLIGHT)
+        await new Promise<void>((resolve) => connection.priorityWaiting.push(resolve));
+      connection.priorityInFlight++;
+    } else {
+      if (connection.inFlight >= MAX_IN_FLIGHT) await new Promise<void>((resolve) => connection.waiting.push(resolve));
+      connection.inFlight++;
+    }
     let timer: ClockTimer | undefined;
     try {
       // A channel can die without telling us (a relay that lost the daemon): a request with no result in
@@ -399,8 +425,13 @@ export class DaemonHub {
       return await Promise.race([connection.transport.request(body, options), timeout]);
     } finally {
       if (timer) this.o.clock.clearTimeout(timer);
-      connection.inFlight--;
-      connection.waiting.shift()?.();
+      if (priority) {
+        connection.priorityInFlight--;
+        connection.priorityWaiting.shift()?.();
+      } else {
+        connection.inFlight--;
+        connection.waiting.shift()?.();
+      }
     }
   }
 
@@ -442,8 +473,17 @@ export class DaemonHub {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let total = 0;
-    for (;;) {
+    for (let n = 0; ; n++) {
+      // Bounded: a daemon cannot make Console fetch or hold an unbounded action (review, approval.get caps).
+      if (n >= MAX_APPROVAL_CHUNKS)
+        throw new ConsoleError("console.daemon_error", "The daemon's action needs too many approval.get chunks.", {
+          details: { daemon_id: daemonId, max_chunks: MAX_APPROVAL_CHUNKS },
+        });
       const part = await this.request(daemonId, { type: "approval.get", approval_id: approvalId, offset });
+      if (part.total_bytes > MAX_APPROVAL_BYTES)
+        throw new ConsoleError("console.daemon_error", "The daemon's action is larger than Console accepts.", {
+          details: { daemon_id: daemonId, total_bytes: part.total_bytes, max_bytes: MAX_APPROVAL_BYTES },
+        });
       if (part.action_digest !== expectedDigest)
         throw new ConsoleError("console.digest_mismatch", "The daemon's action digest changed under this approval.");
       const bytes = fromBase64Url(part.chunk_b64);

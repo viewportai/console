@@ -89,11 +89,7 @@ export class Pairing {
   async #complete(link: PairLink, daemonId: string, channel: PairChannel): Promise<PairResult> {
     if (channel.handshake.daemon.id !== daemonId)
       throw new ConsoleError("console.pair_failed", "The daemon's handshake names a different daemon than the link.");
-    this.o.registry.addPending(daemonId, link.daemonPublicKeyB64, {
-      ...(link.directUrl ? { direct: link.directUrl } : {}),
-      ...(link.relayUrl ? { relay: link.relayUrl } : {}),
-    });
-    const record = await this.o.registry.upsert({
+    const fields = {
       daemon_id: daemonId,
       public_key_b64: link.daemonPublicKeyB64,
       peer_id: channel.handshake.peer_id,
@@ -102,25 +98,42 @@ export class Pairing {
       relay_url: link.relayUrl ?? null,
       relay_token: link.relayToken ?? null,
       direct_url: link.directUrl ?? null,
-    });
+    };
+    // A pairing that already works is never overwritten or deleted by an attempt that has not succeeded: an
+    // unauthenticated reject (a relay can send one) must not destroy it (DESIGN 11 row 11). A new daemon is staged
+    // as pending, so an ambiguous outcome can be checked, and resumed after a restart (DESIGN 3.7).
+    const existed = this.o.registry.get(daemonId) !== undefined;
+    if (!existed) {
+      this.o.registry.addPending(daemonId, link.daemonPublicKeyB64, {
+        ...(link.directUrl ? { direct: link.directUrl } : {}),
+        ...(link.relayUrl ? { relay: link.relayUrl } : {}),
+      });
+      await this.o.registry.upsert(fields);
+    }
+    const forgetNew = async () => {
+      if (existed) return;
+      await this.o.hub.remove(daemonId);
+      this.o.registry.remove(daemonId);
+      this.o.registry.removePending(daemonId);
+    };
     try {
       // The first transport message admits Console (wire 5.3 step 5); with `--confirm` it waits for the operator.
       await channel.transport.request({ type: "hello", protocols: ["viewport.daemon/v1"] });
     } catch (error) {
-      if (claimedCode(error)) {
-        this.o.registry.remove(daemonId);
-        this.o.registry.removePending(daemonId);
+      await channel.transport.close().catch(() => {});
+      if (claimedCode(error) || existed) {
+        await forgetNew();
         throw this.#failure(error);
       }
       // Ambiguous: the offer may be burned with Console stored. One session-mode connect decides (DESIGN 4.2).
       if (!(await this.#verifyByConnect(daemonId))) {
-        this.o.registry.remove(daemonId);
-        this.o.registry.removePending(daemonId);
+        await forgetNew();
         throw this.#failure(error);
       }
       this.o.registry.removePending(daemonId);
-      return this.#result(record, channel.handshake.daemon.id);
+      return this.#result(this.o.registry.get(daemonId)!, daemonId);
     }
+    if (existed) await this.o.registry.upsert(fields);
     this.o.registry.update(daemonId, { last_target: channel.path });
     this.o.registry.removePending(daemonId);
     await this.o.hub.adopt(daemonId, channel.transport);

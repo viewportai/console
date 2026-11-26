@@ -167,6 +167,15 @@ export class EventCache {
     );
   }
 
+  /**
+   * The redactor every daemon event passes before Console caches, forwards or returns it, on every path: cached,
+   * live, and read through from the daemon (review H3). `null`: the hook dropped it.
+   */
+  redact(daemonId: string, record: EventRecord): EventRecord | null {
+    const event = this.#redact(daemonId, record);
+    return event === null ? null : { ...record, event };
+  }
+
   #redact(daemonId: string, record: EventRecord): SessionEventInit | null {
     if (this.#options.redact === false) return record.event;
     const builtIn = redactSecrets(record.event);

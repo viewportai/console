@@ -114,7 +114,9 @@ describe("secrets in the fragment (DESIGN 4.2 step 1, 11 row 13)", () => {
     expect(window.location.pathname + window.location.search).toBe("/pair?x=1");
     expect(readCaptured("/pair")?.params.get("s")).toBe("secret");
     expect(readCaptured("/login")).toBeUndefined();
-    clearCaptured();
+    clearCaptured("/login");
+    expect(readCaptured("/pair")?.params.get("s")).toBe("secret");
+    clearCaptured("/pair");
     expect(readCaptured("/pair")).toBeUndefined();
     setCaptured("/login", "t=abc");
     expect(readCaptured("/login")?.params.get("t")).toBe("abc");
@@ -139,7 +141,7 @@ describe("fragments that arrive by hashchange", () => {
     expect(seen).toHaveLength(1);
     unsub();
     off();
-    clearCaptured();
+    clearCaptured("/pair");
   });
 });
 

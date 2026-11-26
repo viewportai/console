@@ -32,6 +32,7 @@ import { download } from "../../lib/download";
 import { canonicalJson } from "../../lib/json";
 import { qk, sourcesQuery } from "../../lib/queries";
 import { formatTime, relativeTime } from "../../lib/time";
+import { visibleText } from "../../lib/visible";
 import type { ReceiptSearch } from "../../router";
 import { RECEIPT_RANGES } from "../../router";
 import { Button } from "../../ui/button";
@@ -361,7 +362,9 @@ export function ReceiptsChainPage() {
         >
           <option value="">Any tool</option>
           {tools.map((t) => (
-            <option key={t}>{t}</option>
+            <option key={t} value={t}>
+              {visibleText(t)}
+            </option>
           ))}
         </select>
         <select
@@ -372,7 +375,9 @@ export function ReceiptsChainPage() {
         >
           <option value="">Any result</option>
           {results.map((t) => (
-            <option key={t}>{t}</option>
+            <option key={t} value={t}>
+              {visibleText(t)}
+            </option>
           ))}
         </select>
         <select
@@ -497,7 +502,9 @@ function EntryTable({ list, sourceId }: { list: Receipt[]; sourceId: string }) {
             >
               <span className="font-mono tabular-nums text-muted">{r.seq}</span>
               <span className="hidden font-mono text-muted md:block">{formatTime(r.at, { ms: true })}</span>
-              <span className="truncate font-mono">{r.kind}</span>
+              <span className="truncate font-mono">
+                <Visible text={r.kind} />
+              </span>
               <span className="hidden truncate font-mono text-muted md:block" title={String(r.approval_id ?? "")}>
                 {typeof r.approval_id === "string" ? <Visible text={r.approval_id} /> : ""}
               </span>
@@ -559,7 +566,9 @@ function LifecycleView({ list, sourceId }: { list: Receipt[]; sourceId: string }
                   search={(p) => ({ ...p, chain: chainOf(e) ?? undefined })}
                   className="inline-flex flex-col rounded-[4px] border border-border px-2 py-1 hover:border-border-strong"
                 >
-                  <span className="font-mono text-[11.5px]">{e.kind}</span>
+                  <span className="font-mono text-[11.5px]">
+                    <Visible text={e.kind} />
+                  </span>
                   <span className="text-[11px] text-muted">
                     {resultOf(e) && <ResultLabel value={resultOf(e)} />}{" "}
                     {typeof e.by === "string" && <Visible text={e.by} />}
@@ -620,14 +629,18 @@ export function ReceiptEntryPage() {
             >
               {sourceId}
             </Link>
-            {chain && <span className="font-mono text-[12px]">· chain {chain}</span>}
+            {chain && (
+              <span className="font-mono text-[12px]">
+                · chain <Visible text={chain} />
+              </span>
+            )}
           </>
         }
         title={<span className="font-mono">seq {seq}</span>}
         meta={
           r && (
             <span className="font-mono text-[12.5px]">
-              {r.kind} · {formatTime(r.at, { ms: true })} · {relativeTime(r.at)}
+              <Visible text={r.kind} /> · {formatTime(r.at, { ms: true })} · {relativeTime(r.at)}
             </span>
           )
         }
@@ -671,7 +684,9 @@ export function ReceiptEntryPage() {
                 )}
               </KV>
               <KV label="Id">
-                <span className="font-mono text-[12px]">{r.id}</span>
+                <span className="font-mono text-[12px]">
+                  <Visible text={r.id} />
+                </span>
               </KV>
               {typeof r.by === "string" && (
                 <KV label="By">
@@ -700,7 +715,7 @@ export function ReceiptEntryPage() {
                     params={{ daemonId: r.daemon_id, sessionId: r.session_id }}
                     className="font-mono text-[12px] underline underline-offset-4"
                   >
-                    {r.session_id}
+                    <Visible text={r.session_id} />
                   </Link>
                 </KV>
               )}

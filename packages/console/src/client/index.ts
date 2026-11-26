@@ -216,9 +216,27 @@ export class ConsoleClient {
   ): Promise<T> {
     const response = await this.raw(method, path, options);
     const text = await response.text();
-    const data = text === "" ? {} : (JSON.parse(text) as unknown);
+    let data: unknown = {};
+    if (text !== "") {
+      try {
+        data = JSON.parse(text) as unknown;
+      } catch {
+        // A proxy's HTML error page or a truncated body: report the status in plain words, never the body.
+        throw new ConsoleApiError(
+          response.status,
+          response.ok ? "console.invalid_response" : statusCode(response.status),
+          response.ok
+            ? "Console sent a response that is not JSON."
+            : `Console answered ${response.status}${response.statusText ? ` ${response.statusText}` : ""} without a JSON error.`,
+        );
+      }
+    }
     if (!response.ok) {
-      const e = data as { code?: string; message?: string; details?: Record<string, unknown> };
+      const e = (data && typeof data === "object" ? data : {}) as {
+        code?: string;
+        message?: string;
+        details?: Record<string, unknown>;
+      };
       throw new ConsoleApiError(
         response.status,
         e.code ?? "console.internal",
@@ -655,6 +673,16 @@ export class ConsoleClient {
 }
 
 const enc = encodeURIComponent;
+
+/** A Console error code for a status that arrived without a JSON body. */
+function statusCode(status: number): string {
+  if (status === 401) return "console.unauthorized";
+  if (status === 403) return "console.forbidden";
+  if (status === 404) return "console.not_found";
+  if (status === 429) return "console.rate_limited";
+  if (status === 501) return "console.not_supported";
+  return status >= 500 ? "console.unavailable" : "console.invalid_request";
+}
 
 /** Connect to a Console (DESIGN 1.4). Checks the credentials with `GET /api/v1/me`. */
 export async function connect(options: ConnectOptions = {}): Promise<ConsoleClient> {

@@ -1,6 +1,7 @@
 import type { Clock } from "../clock.js";
 import { ConsoleError } from "../errors.js";
 import { type Database, json, parseJsonOr } from "../store/db.js";
+import { Emitter } from "../util/emitter.js";
 import { randomSecret, sha256Hex } from "../util/encoding.js";
 import {
   type ConsoleRole,
@@ -15,7 +16,11 @@ import type { IdentityProof, ProxyRequest } from "./proxy.js";
 
 export const SIGN_IN_TTL_MS = 10 * 60_000;
 export const SESSION_IDLE_MS = 7 * 24 * 3_600_000;
+/** A session ends 30 days after sign-in however active it is (review M2). */
+export const SESSION_MAX_MS = 30 * 24 * 3_600_000;
 export const TICKET_TTL_MS = 30_000;
+/** `created_by` of the CLI's own token: written on the machine only, never reachable through the API. */
+export const LOCAL_CLI_CREATOR = "local:cli";
 /** The user local mode signs in as. */
 export const LOCAL_USER = "local";
 
@@ -59,6 +64,8 @@ const validateTenants = (tenants: readonly string[] | null | undefined): string[
 /** Users, named tokens, local sign-in, bearer sessions, live tickets and proxy identities (DESIGN 3.5). */
 export class Auth {
   readonly #tickets = new Map<string, { principal: Principal; expires: number }>();
+  /** Fires when credentials change (a token revoked, a user removed or re-roled, sessions revoked): live sockets re-check. */
+  readonly changes = new Emitter<{ changed: undefined }>();
 
   constructor(
     private readonly db: Database,
@@ -84,6 +91,7 @@ export class Auth {
   ): UserRecord {
     if (!ROLES.includes(role)) throw new ConsoleError("console.invalid_request", `Unknown role ${role}.`);
     if (id.length === 0 || id.length > 256) throw new ConsoleError("console.invalid_request", "Invalid user id.");
+    const before = this.user(id);
     this.db.run(
       `INSERT INTO users (id, role, tenants, origin, created_at) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET role = excluded.role, tenants = excluded.tenants, origin = excluded.origin`,
@@ -93,7 +101,10 @@ export class Auth {
       origin,
       this.#now(),
     );
-    return this.user(id)!;
+    const after = this.user(id)!;
+    if (before && (before.role !== after.role || JSON.stringify(before.tenants) !== JSON.stringify(after.tenants)))
+      this.changes.emit("changed", undefined);
+    return after;
   }
 
   user(id: string): UserRecord | undefined {
@@ -167,7 +178,57 @@ export class Auth {
   }
 
   revokeToken(name: string): boolean {
-    return this.db.run("DELETE FROM tokens WHERE name = ?", name).changes > 0;
+    const removed = this.db.run("DELETE FROM tokens WHERE name = ?", name).changes > 0;
+    if (removed) this.changes.emit("changed", undefined);
+    return removed;
+  }
+
+  /** Remove a user and end their sessions. */
+  removeUser(id: string): boolean {
+    this.db.run("DELETE FROM auth_sessions WHERE user_id = ?", id);
+    const removed = this.db.run("DELETE FROM users WHERE id = ?", id).changes > 0;
+    this.changes.emit("changed", undefined);
+    return removed;
+  }
+
+  /** End every session (of one user, or of everyone). Returns how many ended. */
+  revokeSessions(userId?: string): number {
+    const n =
+      userId === undefined
+        ? this.db.run("DELETE FROM auth_sessions").changes
+        : this.db.run("DELETE FROM auth_sessions WHERE user_id = ?", userId).changes;
+    this.changes.emit("changed", undefined);
+    return n;
+  }
+
+  /** Users provisioned by `console.yaml` that the file no longer lists (removed from the file, removed here). */
+  pruneConfigUsers(keep: readonly string[]): string[] {
+    const gone = this.db
+      .all<{ id: string }>("SELECT id FROM users WHERE origin = 'config'")
+      .map((r) => r.id)
+      .filter((id) => !keep.includes(id));
+    for (const id of gone) this.removeUser(id);
+    return gone;
+  }
+
+  /**
+   * The principal as it stands now: a live socket re-checks it periodically and on every credential change, so a
+   * revoked token, a removed user or a narrowed role stops its stream (review M2). Undefined when it is gone.
+   */
+  async refresh(principal: Principal): Promise<Principal | undefined> {
+    if (principal.session) return this.#bearer(principal.session);
+    if (principal.kind === "token") {
+      const row = this.db.get<{ scopes: string; tenants: string | null }>(
+        "SELECT scopes, tenants FROM tokens WHERE name = ?",
+        principal.id,
+      );
+      return row
+        ? tokenPrincipal(principal.id, parseJsonOr<Scope[]>(row.scopes, []), parseJsonOr(row.tenants, null))
+        : undefined;
+    }
+    const user = this.user(principal.id);
+    if (user) return userPrincipal(user.id, user.role, user.tenants);
+    return this.options.defaultRole && this.options.mode !== "local" ? principal : undefined;
   }
 
   // ---- local sign-in (DESIGN 3.5, local mode) ----------------------------------------------------------------
@@ -231,7 +292,8 @@ export class Auth {
   redeemTicket(ticket: string): Principal | undefined {
     const entry = this.#tickets.get(ticket);
     this.#tickets.delete(ticket);
-    return entry && entry.expires >= this.clock.now() ? entry.principal : undefined;
+    if (!entry || entry.expires < this.clock.now() || !entry.principal.scopes.has("read")) return undefined;
+    return entry.principal;
   }
 
   // ---- authentication ------------------------------------------------------------------------------------
@@ -258,21 +320,24 @@ export class Auth {
   async #bearer(secret: string): Promise<Principal | undefined> {
     const hash = await sha256Hex(secret);
     if (secret.startsWith("vct_")) {
-      const row = this.db.get<{ name: string; scopes: string; tenants: string | null }>(
-        "SELECT name, scopes, tenants FROM tokens WHERE hash = ?",
+      const row = this.db.get<{ name: string; scopes: string; tenants: string | null; created_by: string }>(
+        "SELECT name, scopes, tenants, created_by FROM tokens WHERE hash = ?",
         hash,
       );
       if (!row) return undefined;
       this.db.run("UPDATE tokens SET last_used_at = ? WHERE name = ?", this.#now(), row.name);
-      return tokenPrincipal(row.name, parseJsonOr<Scope[]>(row.scopes, []), parseJsonOr(row.tenants, null));
+      const principal = tokenPrincipal(row.name, parseJsonOr<Scope[]>(row.scopes, []), parseJsonOr(row.tenants, null));
+      // Only the CLI creates this marker; API-created tokens always record a `console:` creator.
+      return row.created_by === LOCAL_CLI_CREATOR ? { ...principal, localCli: true } : principal;
     }
     if (secret.startsWith("vcs_")) {
-      const row = this.db.get<{ user_id: string; last_used_at: string }>(
-        "SELECT user_id, last_used_at FROM auth_sessions WHERE hash = ?",
+      const row = this.db.get<{ user_id: string; last_used_at: string; created_at: string }>(
+        "SELECT user_id, last_used_at, created_at FROM auth_sessions WHERE hash = ?",
         hash,
       );
       if (!row) return undefined;
-      if (Date.parse(row.last_used_at) + SESSION_IDLE_MS < this.clock.now()) {
+      const now = this.clock.now();
+      if (Date.parse(row.last_used_at) + SESSION_IDLE_MS < now || Date.parse(row.created_at) + SESSION_MAX_MS < now) {
         this.db.run("DELETE FROM auth_sessions WHERE hash = ?", hash);
         return undefined;
       }

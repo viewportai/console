@@ -10,9 +10,13 @@ import type { EventRecordLike } from "./model";
  */
 export class SessionStream {
   readonly presence = new Presence();
-  #events = new Map<number, EventRecordLike>();
+  /** Held events in seq order, kept sorted by insertion (live events almost always append). */
   #sorted: EventRecordLike[] = [];
-  #dirty = false;
+  #snapshot: EventRecordLike[] = [];
+  #snapshotAt = -1;
+  /** `output` events in seq order, for the terminal, and how often one landed before the end (a hole fill). */
+  #outputs: EventRecordLike[] = [];
+  #outputRewinds = 0;
   #version = 0;
   #listeners = new Set<() => void>();
   #filling = false;
@@ -37,12 +41,22 @@ export class SessionStream {
     return this.#version;
   }
 
+  /** Every held event in seq order: a new array after each change (React memoizes on identity), none in between. */
   get records(): EventRecordLike[] {
-    if (this.#dirty) {
-      this.#sorted = [...this.#events.values()].sort((a, b) => a.seq - b.seq);
-      this.#dirty = false;
+    if (this.#snapshotAt !== this.#version) {
+      this.#snapshot = this.#sorted.slice();
+      this.#snapshotAt = this.#version;
     }
-    return this.#sorted;
+    return this.#snapshot;
+  }
+
+  /** `output` events in seq order. Append-only unless `outputRewinds` changed (then rewrite from the start). */
+  get outputs(): readonly EventRecordLike[] {
+    return this.#outputs;
+  }
+
+  get outputRewinds(): number {
+    return this.#outputRewinds;
   }
 
   #notify() {
@@ -53,18 +67,18 @@ export class SessionStream {
   /** Add one record; false when it was already held (exactly-once by presence). */
   add(record: EventRecordLike): boolean {
     if (!this.presence.add(record.seq)) return false;
-    this.#events.set(record.seq, record);
-    this.#dirty = true;
+    insertSorted(this.#sorted, record);
+    if (record.event.type === "output" && !insertSorted(this.#outputs, record)) this.#outputRewinds++;
     return true;
   }
 
-  /** Read every page after `afterSeq` until the daemon says there is no more. */
-  async fill(afterSeq = this.presence.contiguousThrough): Promise<void> {
+  /** Read pages after `afterSeq` until the daemon says there is no more, or up to `untilSeq` (a gap's end). */
+  async fill(afterSeq = this.presence.contiguousThrough, untilSeq = Number.POSITIVE_INFINITY): Promise<void> {
     let after = afterSeq;
-    for (let page = 0; page < 200 && !this.#closed; page++) {
+    for (let page = 0; page < 200 && !this.#closed && after < untilSeq; page++) {
       const result = await this.client.sessions.events(this.daemonId, this.sessionId, {
         after_seq: after,
-        limit: 2000,
+        limit: Math.max(1, Math.min(2000, untilSeq - after)),
       });
       const first = result.events[0];
       // The daemon compacted what came before its earliest event: a permanent gap, never refetched.
@@ -86,7 +100,15 @@ export class SessionStream {
     if (this.#filling || this.loading) return;
     this.#filling = true;
     try {
-      for (const [from] of this.presence.holes()) await this.fill(from - 1);
+      // Fill each gap up to its end, and go again while new gaps appear (live events keep arriving), until none
+      // are left or a round makes no progress (the daemon no longer has them).
+      for (let round = 0; round < 20 && !this.#closed; round++) {
+        const holes = this.presence.holes();
+        if (holes.length === 0) break;
+        const before = this.presence.contiguousThrough + this.#sorted.length;
+        for (const [from, to] of holes) await this.fill(from - 1, to);
+        if (this.presence.contiguousThrough + this.#sorted.length === before) break;
+      }
     } catch (error) {
       this.error = error;
       this.#notify();
@@ -133,6 +155,24 @@ export class SessionStream {
   close() {
     this.#closed = true;
   }
+}
+
+/** Insert by seq; true when it went at the end (the common case: a live event). */
+export function insertSorted(list: EventRecordLike[], record: EventRecordLike): boolean {
+  const last = list.at(-1);
+  if (!last || last.seq < record.seq) {
+    list.push(record);
+    return true;
+  }
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid]!.seq < record.seq) lo = mid + 1;
+    else hi = mid;
+  }
+  list.splice(lo, 0, record);
+  return false;
 }
 
 /** The stream for one session while a screen shows it: history, live events and hole fills. */

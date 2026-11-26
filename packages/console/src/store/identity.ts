@@ -116,8 +116,22 @@ export function fileVault(home: string, box: SecretBox): IdentityVault {
   };
 }
 
+/** One OS keychain entry through the optional `@napi-rs/keyring`, or undefined when there is no keychain. */
+export async function keychainEntry(service: string, account: string): Promise<KeyringEntry | undefined> {
+  try {
+    const keyring = (await import("@napi-rs/keyring")) as unknown as {
+      AsyncEntry: new (service: string, account: string) => KeyringEntry;
+    };
+    const entry = new keyring.AsyncEntry(service, account);
+    await entry.getPassword();
+    return entry;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The slice of `@napi-rs/keyring` the vault uses. */
-interface KeyringEntry {
+export interface KeyringEntry {
   getPassword(): Promise<string | null | undefined>;
   setPassword(password: string): Promise<void>;
 }

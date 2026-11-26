@@ -74,13 +74,36 @@ export function nextAfter(orderBefore: readonly InboxItem[], answered: string, s
   return undefined;
 }
 
-/** Apply a live `inbox.updated` to a list: replace by key, or add. */
+/** Whether `next` may replace `prev`: an item never goes back from decided to pending (a late or stale copy). */
+export function isNotOlder(prev: InboxItem, next: InboxItem): boolean {
+  return !(prev.status !== "pending" && next.status === "pending");
+}
+
+/** Apply a live `inbox.updated` (or a refetched copy) to a list: replace by key unless it would go backwards. */
 export function upsertItem<T extends InboxItem>(list: readonly T[], item: T): T[] {
   const i = list.findIndex((x) => x.key === item.key);
   if (i === -1) return [...list, item];
+  if (!isNotOlder(list[i]!, item)) return list as T[];
   const copy = [...list];
   copy[i] = item;
   return copy;
+}
+
+/**
+ * The copy to show when the list and a direct fetch disagree: a decided copy beats a pending one, otherwise the copy
+ * received last (after a digest mismatch the refetch carries the new action and digest).
+ */
+export function newestCopy(
+  a: InboxItem | undefined,
+  b: InboxItem | undefined,
+  aAt = 0,
+  bAt = 0,
+): InboxItem | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  if (!isNotOlder(a, b)) return a;
+  if (!isNotOlder(b, a)) return b;
+  return bAt > aAt ? b : a;
 }
 
 /** Why an item cannot be answered right now, in plain words, or undefined when it can. */

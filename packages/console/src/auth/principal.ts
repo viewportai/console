@@ -26,6 +26,11 @@ export interface Principal {
   tenants: readonly string[] | null;
   /** The bearer session this principal came from, when it is a user session. */
   session?: string;
+  /**
+   * The local CLI's own token (`<home>/cli-token`), created on the machine, never through the API. It may mint
+   * sign-in links, which makes it approve-equivalent: part of the same-OS-user boundary (DESIGN 11 row 1).
+   */
+  localCli?: true;
 }
 
 export function userPrincipal(id: string, role: ConsoleRole, tenants: readonly string[] | null): Principal {

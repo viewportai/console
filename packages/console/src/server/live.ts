@@ -1,4 +1,5 @@
 import type { EventRecord } from "@viewportai/daemon/protocol";
+import type { Auth } from "../auth/auth.js";
 import { canSeeTenant, type Principal } from "../auth/principal.js";
 import type { EventCache } from "../cache/event-cache.js";
 import type { Clock, ClockTimer } from "../clock.js";
@@ -25,7 +26,12 @@ export const LIVE_LIMITS = {
   coalesceMs: 16,
 };
 
+/** How often a live socket re-checks its principal. */
+export const RECHECK_MS = 30_000;
+
 export interface LiveDeps {
+  /** Re-checks the principal; absent in unit tests that drive a socket by hand. */
+  auth?: Auth;
   hub: DaemonHub;
   cache: EventCache;
   sessions: SessionStore;
@@ -62,15 +68,24 @@ export class LiveConnection {
   readonly #skipped = new Map<string, { daemon_id: string; session_id: string; from: number; last: number }>();
   #closed = false;
 
+  #principal: Principal;
+  #recheck: ClockTimer | undefined;
+
   constructor(
     private readonly socket: LiveSocket,
-    private readonly principal: Principal,
+    principal: Principal,
     private readonly deps: LiveDeps,
   ) {
+    this.#principal = principal;
+    if (deps.auth) {
+      const auth = deps.auth;
+      this.#detach.push(auth.changes.on("changed", () => void this.#refresh()));
+      this.#armRecheck();
+    }
     this.#detach.push(
       deps.hub.events.on("event", ({ daemon_id, record }) => this.#onEvent(daemon_id, record)),
       deps.hub.events.on("session", ({ daemon_id, session }) => {
-        if (!canSeeTenant(principal, session.tenant)) return;
+        if (!canSeeTenant(this.#principal, session.tenant)) return;
         for (const sub of this.#subs.values()) {
           if (
             sub.topic === "daemons" ||
@@ -90,7 +105,7 @@ export class LiveConnection {
         this.#send({ type: "daemon.updated", daemon: record ? deps.hub.view(record) : { daemon_id, removed: true } });
       }),
       deps.inbox.events.on("item", (item) => {
-        if (!canSeeTenant(principal, item.tenant)) return;
+        if (!canSeeTenant(this.#principal, item.tenant)) return;
         for (const sub of this.#subs.values())
           if (sub.topic === "inbox" && (sub.tenant === undefined || sub.tenant === item.tenant)) {
             this.#send({ type: "inbox.updated", item });
@@ -98,6 +113,34 @@ export class LiveConnection {
           }
       }),
     );
+  }
+
+  /** Re-check the principal every 30 s: a revoked token or a removed user loses its stream (review M2). */
+  #armRecheck(): void {
+    this.#recheck = this.deps.clock.setTimeout(() => {
+      void this.#refresh().finally(() => {
+        if (!this.#closed) this.#armRecheck();
+      });
+    }, RECHECK_MS);
+  }
+
+  async #refresh(): Promise<void> {
+    if (this.#closed || !this.deps.auth) return;
+    const fresh = await this.deps.auth.refresh(this.#principal);
+    if (!fresh || !fresh.scopes.has("read")) {
+      this.close(4001, "console.unauthorized");
+      return;
+    }
+    this.#principal = fresh;
+    // A narrowed tenant scope drops session streams the principal may no longer see.
+    for (const [id, sub] of this.#subs) {
+      if (sub.topic !== "session") continue;
+      const session = this.deps.sessions.get(sub.daemon_id, sub.session_id);
+      if (!session || !canSeeTenant(fresh, session.tenant)) {
+        sub.release();
+        this.#subs.delete(id);
+      }
+    }
   }
 
   #watching(daemonId: string, sessionId: string): boolean {
@@ -136,7 +179,7 @@ export class LiveConnection {
         id,
         ok: true,
         data: {
-          items: this.deps.inbox.list(this.principal, {
+          items: this.deps.inbox.list(this.#principal, {
             status: "pending",
             ...(sub.tenant ? { tenant: sub.tenant } : {}),
           }),
@@ -154,7 +197,7 @@ export class LiveConnection {
     }
     if (sub.topic === "session" && typeof sub.daemon_id === "string" && typeof sub.session_id === "string") {
       const session = this.deps.sessions.get(sub.daemon_id, sub.session_id);
-      if (!session || !canSeeTenant(this.principal, session.tenant))
+      if (!session || !canSeeTenant(this.#principal, session.tenant))
         return this.#error(id, { code: "console.not_found", message: "No such session." });
       const afterSeq = typeof sub.after_seq === "number" && sub.after_seq >= 0 ? sub.after_seq : 0;
       const release = this.deps.hub.watch(sub.daemon_id, sub.session_id);
@@ -275,6 +318,7 @@ export class LiveConnection {
     if (this.#closed) return;
     this.#closed = true;
     if (this.#flush) this.deps.clock.clearTimeout(this.#flush);
+    if (this.#recheck) this.deps.clock.clearTimeout(this.#recheck);
     for (const detach of this.#detach) detach();
     for (const sub of this.#subs.values()) if (sub.topic === "session") sub.release();
     this.#subs.clear();

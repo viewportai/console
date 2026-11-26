@@ -42,7 +42,7 @@ export default function SessionPage() {
 
   const session = detail.data?.session;
   const runner = daemon?.runners.find((r) => r.name === session?.runner);
-  const hasOutput = useMemo(() => records.some((r) => r.event.type === "output"), [records]);
+  const hasOutput = stream.outputs.length > 0;
   const hasStructured = rows.some((r) => r.kind === "message" || r.kind === "tool" || r.kind === "approval");
   // The runner's capabilities pick the default view (DESIGN 5.3); a session that wrote only output opens on Terminal.
   const defaultView: SessionViewName =
@@ -90,11 +90,15 @@ export default function SessionPage() {
         meta={
           <>
             <SessionStatus session={session} />
-            <span className="font-mono text-[12.5px]">{session.runner}</span>
+            <Visible text={session.runner} className="font-mono text-[12.5px]" />
             <span className="min-w-0 max-w-[320px] truncate font-mono text-[12.5px]" title={session.cwd}>
               <Visible text={session.cwd} />
             </span>
-            {session.tenant && <span className="font-mono text-[12.5px]">tenant {session.tenant}</span>}
+            {session.tenant && (
+              <span className="font-mono text-[12.5px]">
+                tenant <Visible text={session.tenant} />
+              </span>
+            )}
             <span>{relativeTime(session.created_at)}</span>
             {totals.input + totals.output > 0 && (
               <span className="font-mono text-[12.5px]">
@@ -159,7 +163,8 @@ export default function SessionPage() {
           ) : view === "terminal" ? (
             <Suspense fallback={<div className="p-6 text-sm text-muted">Loading terminal</div>}>
               <Terminal
-                records={records}
+                outputs={stream.outputs}
+                outputRewinds={stream.outputRewinds}
                 version={stream.version}
                 daemonId={daemonId}
                 sessionId={sessionId}

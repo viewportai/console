@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { AgentText, JsonView, parseBlocks, Visible } from "../src/components/text";
-import { hasBidi, hasHidden, isHidden, labelOf, segments } from "../src/lib/visible";
+import { hasBidi, hasHidden, segments, visibleText } from "../src/lib/visible";
 
 describe("invisible characters made visible (DESIGN 6.4, 11 row 3)", () => {
   it("labels bidi overrides, zero-width and control characters", () => {
@@ -10,27 +10,31 @@ describe("invisible characters made visible (DESIGN 6.4, 11 row 3)", () => {
       "RLO",
       "PDF",
       "ZWSP",
-      "U+0007",
+      "BEL",
     ]);
     expect(hasBidi("a‮b")).toBe(true);
     expect(hasBidi("plain")).toBe(false);
     expect(hasHidden("plain text")).toBe(false);
   });
   it("decodes tag characters (ASCII smuggling) and marks lone surrogates", () => {
-    expect(labelOf(0xe0061)).toBe("TAG a");
-    expect(segments("x\u{E0068}\u{E0069}").filter((p) => "hidden" in p)).toHaveLength(2);
-    expect(labelOf(0xd800)).toBe("lone U+D800");
-    expect(segments("\uD800x")[0]).toMatchObject({ hidden: 0xd800 });
+    expect(
+      segments("x\u{E0068}\u{E0069}")
+        .filter((p) => "hidden" in p)
+        .map((p) => (p as { label: string }).label),
+    ).toEqual(["TAG h", "TAG i"]);
+    expect(segments("\uD800x")[0]).toEqual({ hidden: 0xd800, label: "U+D800" });
+    expect(segments("a\uDC00")[1]).toEqual({ hidden: 0xdc00, label: "U+DC00" });
+    expect(visibleText("a\u202Eb")).toBe("a⟨RLO⟩b");
   });
   it("keeps emoji and other astral text intact", () => {
     expect(segments("ok 🚀")).toEqual([{ text: "ok 🚀" }]);
   });
-  it("keeps newlines and tabs only when asked", () => {
-    expect(isHidden(0x0a)).toBe(true);
-    expect(isHidden(0x0a, { newlines: true })).toBe(false);
-    expect(isHidden(0x09, { tabs: true })).toBe(false);
-    expect(isHidden(0x2003)).toBe(false);
-    expect(isHidden(0xfe0f)).toBe(true);
+  it("keeps newlines and tabs only when asked, and labels look-alike spaces and selectors", () => {
+    expect(hasHidden("a\nb")).toBe(true);
+    expect(hasHidden("a\nb", { newlines: true })).toBe(false);
+    expect(hasHidden("a\tb", { tabs: true })).toBe(false);
+    expect(hasHidden("a\u2003b")).toBe(true);
+    expect(hasHidden("ok\uFE0F")).toBe(true);
   });
   it("renders hidden characters as labeled chips", () => {
     const { container } = render(<Visible text={"a‮b‍c"} />);
@@ -44,12 +48,21 @@ describe("invisible characters made visible (DESIGN 6.4, 11 row 3)", () => {
     expect(container.textContent).toContain('"list": []');
   });
   it("marks redaction placeholders as redacted, never as data", () => {
-    const { container } = render(
-      <JsonView value={{ card: "[redacted sha256:0123456789ab]", note: "[redacted] is a word" }} />,
-    );
+    const value = {
+      card: "[redacted sha256:0123456789ab]",
+      key: "[redacted hmac:a1b2c3d4e5f6]",
+      note: "[redacted] is a word",
+    };
+    const { container, unmount } = render(<JsonView value={value} redacted />);
     const marked = container.querySelectorAll("[data-redacted]");
-    expect(marked).toHaveLength(1);
-    expect(marked[0]?.textContent).toBe("[redacted sha256:0123456789ab]");
+    expect([...marked].map((m) => m.textContent)).toEqual([
+      "[redacted sha256:0123456789ab]",
+      "[redacted hmac:a1b2c3d4e5f6]",
+    ]);
+    unmount();
+    // Without the source's flag an agent could make a real value look redacted: it stays a plain string.
+    const plain = render(<JsonView value={value} />);
+    expect(plain.container.querySelectorAll("[data-redacted]")).toHaveLength(0);
   });
   it("shows long JSON in part and says how many lines remain", () => {
     const big = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`k${i}`, i]));

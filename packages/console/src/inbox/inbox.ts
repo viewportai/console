@@ -6,11 +6,12 @@ import {
   statusRequestPayload,
   verifyStandardWebhook,
 } from "@viewportai/hitl/crypto";
-import { canSeeTenant, type Principal, requireOnDaemon, requireScope, requireTenant } from "../auth/principal.js";
+import { type Principal, requireOnDaemon, requireScope, requireTenant, tenantScope } from "../auth/principal.js";
 import type { EventCache } from "../cache/event-cache.js";
 import { backoff, type Clock, type ClockTimer, isoAt, isoNow } from "../clock.js";
 import type { DaemonHub } from "../daemons/hub.js";
 import type { DaemonRegistry } from "../daemons/registry.js";
+import { scopeClause } from "../daemons/session-store.js";
 import type { RequestBody } from "../daemons/transport.js";
 import { ConsoleError, isConsoleError } from "../errors.js";
 import type { IdGenerator } from "../ids.js";
@@ -238,13 +239,24 @@ export class Inbox {
     };
   }
 
-  /** Grouped by source, sorted by `expires_at` within a group (DESIGN 6.4). */
+  /**
+   * Grouped by source, sorted by `expires_at` within a group (DESIGN 6.4). The tenant scope and the `tenant` filter
+   * run inside the query, before the limit, so a page is always full of visible items (review M6). `after` is the
+   * `key` of the last item of the previous page.
+   */
   list(
     principal: Principal,
-    query: { status?: InboxStatus; source_id?: string; tenant?: string; limit?: number } = {},
-  ) {
+    query: { status?: InboxStatus; source_id?: string; tenant?: string; limit?: number; after?: string } = {},
+  ): InboxItem[] {
+    return this.page(principal, query).items;
+  }
+
+  page(
+    principal: Principal,
+    query: { status?: InboxStatus; source_id?: string; tenant?: string; limit?: number; after?: string } = {},
+  ): { items: InboxItem[]; next: string | null } {
     const params: SqlValue[] = [];
-    const where: string[] = ["1"];
+    const where: string[] = [scopeClause("tenant", tenantScope(principal, query.tenant), params)];
     if (query.status) {
       where.push("status = ?");
       params.push(query.status);
@@ -253,27 +265,35 @@ export class Inbox {
       where.push("source_id = ?");
       params.push(query.source_id);
     }
-    if (query.tenant) {
-      where.push("tenant = ?");
-      params.push(query.tenant);
+    if (query.after) {
+      const anchor = this.o.db.get<{ source_id: string; expires_at: string }>(
+        "SELECT source_id, expires_at FROM inbox WHERE key = ?",
+        query.after,
+      );
+      if (anchor) {
+        where.push("(source_id, expires_at, key) > (?, ?, ?)");
+        params.push(anchor.source_id, anchor.expires_at, query.after);
+      }
     }
+    const limit = Math.min(Math.max(query.limit ?? 500, 1), 2000);
     const rows = this.o.db.all<{ item: string }>(
       `SELECT item FROM inbox WHERE ${where.join(" AND ")} ORDER BY source_id, expires_at, key LIMIT ?`,
       ...params,
-      Math.min(query.limit ?? 500, 2000),
+      limit + 1,
     );
-    return rows
-      .map((r) => parseJson<Stored>(r.item).item)
-      .filter((item) => canSeeTenant(principal, item.tenant))
-      .map((item) => this.#forPrincipal(item, principal));
+    const items = rows.slice(0, limit).map((r) => this.#forPrincipal(parseJson<Stored>(r.item).item, principal));
+    return { items, next: rows.length > limit ? items.at(-1)!.key : null };
   }
 
-  /** Counts per source, for the grouped list (pending only). */
-  counts(principal: Principal): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const item of this.list(principal, { status: "pending" }))
-      out[item.source.id] = (out[item.source.id] ?? 0) + 1;
-    return out;
+  /** Pending counts per source, counted in the query under the principal's tenant scope. */
+  counts(principal: Principal, tenant?: string): Record<string, number> {
+    const params: SqlValue[] = [];
+    const scope = scopeClause("tenant", tenantScope(principal, tenant), params);
+    const rows = this.o.db.all<{ source_id: string; n: number }>(
+      `SELECT source_id, COUNT(*) AS n FROM inbox WHERE status = 'pending' AND ${scope} GROUP BY source_id`,
+      ...params,
+    );
+    return Object.fromEntries(rows.map((r) => [r.source_id, r.n]));
   }
 
   // ---- daemon items (DESIGN 6.1) -------------------------------------------------------------------------
@@ -328,7 +348,8 @@ export class Inbox {
     const requested = new Map<string, PendingApprovalInfo>();
     const resolved = new Set<string>();
     let after = 0;
-    for (let page = 0; page < 200; page++) {
+    // Bounded: at most 20 pages of 5,000 events per reconcile (review M3).
+    for (let page = 0; page < 20; page++) {
       const result = await this.o.hub
         .request(daemonId, { type: "session.events", session_id: session.id, after_seq: after, limit: 5000 })
         .catch(() => undefined);

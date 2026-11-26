@@ -30,10 +30,10 @@ export function LoginPage() {
     try {
       const { session } = await ConsoleClient.signIn(window.location.origin, token);
       writeSessionToken(session);
-      clearCaptured();
+      clearCaptured("/login");
       go();
     } catch (error) {
-      clearCaptured();
+      clearCaptured("/login");
       setState({ step: "error", error });
     }
   };

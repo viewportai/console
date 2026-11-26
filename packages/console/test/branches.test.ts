@@ -250,7 +250,7 @@ describe("API parameters and branches", () => {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${(await tc.app.services.auth.createToken("big", ["admin"], { createdBy: "t" })).token}`,
+        authorization: `Bearer ${(await tc.app.services.auth.createToken("big", ["admin", "read"], { createdBy: "t" })).token}`,
       },
       body: JSON.stringify({ name: "x".repeat(1_000_001) }),
     });

@@ -37,3 +37,14 @@ export function isTyping(target: EventTarget | null): boolean {
   }
   return Boolean(target.closest(".xterm"));
 }
+
+/** True when Enter or Space on the target has its own meaning (a button, link, field or ARIA control). */
+export function isInteractive(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (isTyping(target)) return true;
+  return Boolean(
+    target.closest(
+      'button, a[href], input, select, textarea, summary, [role="button"], [role="radio"], [role="menuitem"], [role="tab"], [role="checkbox"]',
+    ),
+  );
+}

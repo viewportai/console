@@ -26,6 +26,8 @@ export class SqliteReceiptStore implements ReceiptStore {
   constructor(private readonly db: Database) {}
 
   async append(receipt: Receipt, expectedHead: string | null): Promise<Receipt | { conflict: true; current: null }> {
+    if (receipt.tenant === "")
+      throw new TypeError("a receipt's tenant is never empty (it would join the default chain)");
     const chain = typeof receipt.tenant === "string" ? receipt.tenant : DEFAULT_CHAIN;
     return this.db.tx(() => {
       const head = this.#head(chain);

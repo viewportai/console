@@ -33,6 +33,7 @@ test: node-version
 
 build: node-version
 	cd $(PKG) && $(PNPM) exec tsup
+	node $(WEB)/scripts/check-viewer.mjs
 	cd $(WEB) && $(PNPM) exec vite build
 	cd $(PKG) && $(PNPM) exec publint --pack npm
 	cd $(PKG) && $(PNPM) exec attw --pack . --profile esm-only
@@ -47,6 +48,7 @@ docs:
 
 # The web UI builds into packages/console/dist/web; tsup cleans dist, so it builds after every tsup run.
 web-build: node-version
+	node $(WEB)/scripts/check-viewer.mjs
 	cd $(WEB) && $(PNPM) exec vite build
 
 # End to end against the real built server with in-process daemons (keyless). Uses a Chromium already installed

@@ -91,6 +91,10 @@ describe("SSRF guard (DESIGN 4.2)", () => {
       "fd00:ec2::254",
       "::ffff:169.254.169.254",
       "[fe80::1%en0]",
+      "0.1.2.3",
+      "100.100.100.200",
+      "64:ff9b::a9fe:a9fe",
+      "64:ff9b::169.254.169.254",
     ])
       expect(forbiddenAddress(bad), bad).toBeDefined();
     for (const ok of ["127.0.0.1", "10.0.0.12", "192.168.1.2", "::1", "fd12::1", "example.com"])

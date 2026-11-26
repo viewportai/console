@@ -42,6 +42,21 @@ export type HitlCredentials = { console_url: string } | { webhook: { url: string
 export type HitlProtocol = "console" | "webhook";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/;
+
+/** A DSN without its credentials, for display: `postgres://***@db.internal:5432/hitl`. */
+export function redactDsn(dsn: string): string {
+  try {
+    const url = new URL(dsn);
+    if (url.username || url.password) {
+      url.username = "***";
+      url.password = "";
+    }
+    url.search = "";
+    return url.toString();
+  } catch {
+    return "postgres://***";
+  }
+}
 const secretContext = (id: string) => `viewport.console/v1 source_secret ${id}`;
 
 function realDir(dir: string, what: string): string {
@@ -149,7 +164,21 @@ export class SourceRegistry implements HitlSourceLookup {
     if (!SOURCE_KINDS.includes(input.kind))
       throw new ConsoleError("console.invalid_request", `kind is one of ${SOURCE_KINDS.join(", ")}.`);
     const validated = this.#validate(input);
-    const config = validated.config;
+    // A DSN carries a database password: it is kept sealed in the secret column, shown only without credentials.
+    const dsn =
+      typeof validated.config.dsn === "string"
+        ? validated.config.dsn
+        : typeof validated.config.store === "string" && isDsn(validated.config.store)
+          ? validated.config.store
+          : undefined;
+    const config = dsn
+      ? {
+          ...validated.config,
+          ...(validated.config.dsn ? { dsn: redactDsn(dsn) } : {}),
+          ...(validated.config.store ? { store: redactDsn(dsn) } : {}),
+          sealed_dsn: true,
+        }
+      : validated.config;
     const name =
       input.name !== undefined
         ? validated.name
@@ -167,7 +196,7 @@ export class SourceRegistry implements HitlSourceLookup {
     if (input.kind === "hitl") {
       secret = `whsec_${toBase64(randomBytes(24))}`;
       sealed = await this.box.seal(secret, secretContext(id));
-    }
+    } else if (dsn) sealed = await this.box.seal(dsn, secretContext(id));
     this.db.run(
       "INSERT INTO sources (id, kind, name, config, secret, created_at) VALUES (?, ?, ?, ?, ?, ?)",
       id,
@@ -270,6 +299,15 @@ export class SourceRegistry implements HitlSourceLookup {
     const secret = `whsec_${toBase64(randomBytes(24))}`;
     this.db.run("UPDATE sources SET secret = ? WHERE id = ?", await this.box.seal(secret, secretContext(id)), id);
     return this.#credentials(this.require(id, "hitl"), secret);
+  }
+
+  /** Where a store-backed source reads from: its sealed DSN, else its file path. */
+  async storeTarget(source: SourceRecord): Promise<string> {
+    if (source.config.sealed_dsn === true) {
+      const row = this.db.get<Row>("SELECT * FROM sources WHERE id = ?", source.id);
+      return this.box.open(row!.secret!, secretContext(source.id));
+    }
+    return String(source.config.path ?? source.config.store);
   }
 
   async hitl(sourceId: string): Promise<HitlTarget | undefined> {

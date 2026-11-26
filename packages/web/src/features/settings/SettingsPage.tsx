@@ -451,7 +451,9 @@ function StoreApprovals({ sourceId }: { sourceId: string }) {
             <tbody>
               {page.data.approvals.map((a: HitlApproval) => (
                 <tr key={a.id}>
-                  <td className="font-mono text-[12px]">{a.id}</td>
+                  <td className="font-mono text-[12px]">
+                    <Visible text={a.id} />
+                  </td>
                   <td className="font-mono text-[12.5px]">
                     <Visible
                       text={String(
@@ -477,7 +479,9 @@ function StoreApprovals({ sourceId }: { sourceId: string }) {
                     </Pill>
                     {a.status === "pending" && <span className="ml-2 text-xs text-muted">Answer in its channel</span>}
                   </td>
-                  <td className="font-mono text-[12px] text-muted">{a.tenant ?? "none"}</td>
+                  <td className="font-mono text-[12px] text-muted">
+                    {a.tenant ? <Visible text={a.tenant} /> : "none"}
+                  </td>
                   <td className="font-mono text-[12px]">{a.decided_by ? <Visible text={a.decided_by} /> : ""}</td>
                   <td className="text-muted">{relativeTime(a.requested_at)}</td>
                 </tr>

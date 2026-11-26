@@ -83,7 +83,13 @@ export function cloudflareAccessProof(options: CloudflareAccessOptions): Identit
     const token = headers.get("cf-access-jwt-assertion");
     if (!token) return undefined;
     try {
-      const { payload } = await jwtVerify(token, keys, { issuer, audience: options.audience });
+      // Pinned to RS256 (Cloudflare Access signs with it) and `exp` required: no algorithm confusion, no eternal token.
+      const { payload } = await jwtVerify(token, keys, {
+        issuer,
+        audience: options.audience,
+        algorithms: ["RS256"],
+        requiredClaims: ["exp", "email"],
+      });
       return typeof payload.email === "string" && payload.email !== "" ? payload.email : undefined;
     } catch {
       return undefined;

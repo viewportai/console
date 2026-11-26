@@ -36,8 +36,9 @@ export function forbiddenAddress(address: string): string | undefined {
   const family = net.isIP(ip);
   if (family === 4) {
     const n = ipv4ToInt(ip);
-    if (n === 0) return "the unspecified address";
+    if (n >>> 24 === 0) return "the unspecified network (0.0.0.0/8)";
     if (n >>> 16 === (169 << 8) + 254) return "a link-local or cloud metadata address";
+    if (ip === "100.100.100.200") return "a cloud metadata address";
     return undefined;
   }
   if (family === 6) {
@@ -45,8 +46,10 @@ export function forbiddenAddress(address: string): string | undefined {
     if (groups.every((g) => g === 0)) return "the unspecified address";
     if ((groups[0]! & 0xffc0) === 0xfe80) return "a link-local address";
     if (groups.join(":") === [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254].join(":")) return "a cloud metadata address";
+    // NAT64 (64:ff9b::a.b.c.d, RFC 6052) reaches the embedded IPv4 address: check it.
+    const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
     // IPv4-mapped (::ffff:a.b.c.d): check the embedded IPv4 address.
-    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    if (nat64 || (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff)) {
       return forbiddenAddress(`${groups[6]! >>> 8}.${groups[6]! & 0xff}.${groups[7]! >>> 8}.${groups[7]! & 0xff}`);
     }
     return undefined;

@@ -11,6 +11,7 @@ import { useApp } from "../../lib/app";
 import { useNow } from "../../lib/hooks";
 import { daemonsQuery, sessionsQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/time";
+import { visibleText } from "../../lib/visible";
 import { Button } from "../../ui/button";
 
 export const STATUS_FILTERS: { value: string; label: string; statuses?: string }[] = [
@@ -109,7 +110,7 @@ export function SessionsPage() {
           <option value="">All daemons</option>
           {(daemons.data ?? []).map((d) => (
             <option key={d.daemon_id} value={d.daemon_id}>
-              {d.name ?? d.daemon_id}
+              {visibleText(d.name ?? d.daemon_id)}
             </option>
           ))}
         </select>
@@ -183,7 +184,7 @@ export function SessionsPage() {
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
                     <SessionStatus session={s} className="text-xs" />
-                    <span className="font-mono">{s.runner}</span>
+                    <Visible text={s.runner} className="font-mono" />
                     <span className="truncate">
                       <Visible text={daemonById.get(s.daemon_id)?.name ?? s.daemon_id} />
                     </span>
@@ -223,7 +224,9 @@ function SessionRow({ s, daemon, now }: { s: SessionView; daemon: DaemonView | u
       <td className="max-w-[200px] truncate">
         <Visible text={daemon?.name ?? s.daemon_id} />
       </td>
-      <td className="font-mono text-[12.5px]">{s.runner}</td>
+      <td className="font-mono text-[12.5px]">
+        <Visible text={s.runner} />
+      </td>
       <td className="font-mono text-[12px] text-muted">{s.tenant ? <Visible text={s.tenant} /> : "none"}</td>
       <td className="pr-6 text-right text-muted">{relativeTime(s.created_at, now)}</td>
     </tr>

@@ -170,6 +170,34 @@ describe("proxy modes require proof (DESIGN 3.5, 11 row 8)", () => {
     expect((await call(await sign({ email: "ops@acme.com" }, "aud-1", "-1m"))).status).toBe(401);
     expect((await call("not.a.jwt")).status).toBe(401);
     expect((await call()).status).toBe(401);
+    // No `exp` (an eternal token) is refused.
+    const eternal = await new SignJWT({ email: "ops@acme.com" })
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer("https://acme.cloudflareaccess.com")
+      .setAudience("aud-1")
+      .sign(privateKey);
+    expect((await call(eternal)).status).toBe(401);
+    // Any other algorithm is refused, even with a key Console would accept.
+    const { publicKey: ps, privateKey: psPriv } = await generateKeyPair("PS256");
+    const ps256 = { ...(await exportJWK(ps)), kid: "k2", alg: "PS256" };
+    await using tc2 = await createTestConsole({
+      auth: "cloudflare-access",
+      cloudflareKeys: createLocalJWKSet({ keys: [ps256] }),
+      config: {
+        auth: { mode: "cloudflare-access", cloudflare_access: { team: "acme", audience: "aud-1" } },
+        users: { "ops@acme.com": "viewer" },
+      },
+    });
+    const psToken = await new SignJWT({ email: "ops@acme.com" })
+      .setProtectedHeader({ alg: "PS256", kid: "k2" })
+      .setIssuer("https://acme.cloudflareaccess.com")
+      .setAudience("aud-1")
+      .setExpirationTime("5m")
+      .sign(psPriv);
+    const psCall = await tc2.app.fetch(
+      new Request(`${TEST_CONSOLE_URL}/api/v1/me`, { headers: { "cf-access-jwt-assertion": psToken } }),
+    );
+    expect(psCall.status).toBe(401);
   });
 });
 
@@ -317,10 +345,21 @@ describe("adversarial: HITL hooks (DESIGN 11 row 9)", () => {
     expect((await post(decided, await standardWebhookHeaders(webhook.secret, "msg_5", now, decided))).status).toBe(200);
     expect(tc.inbox.items()[0]?.status).toBe("denied");
     const pull = await tc.fetch(`/hooks/hitl/${sourceId}/approvals/apr_1`, {
-      headers: await standardWebhookHeaders(webhook.secret, "msg_6", now, ""),
+      headers: await standardWebhookHeaders(webhook.secret, "msg_6", now, "GET approvals/apr_1"),
     });
     expect(((await pull.json()) as { items: { status: string }[] }).items[0]?.status).toBe("denied");
     expect((await tc.fetch(`/hooks/hitl/${sourceId}/approvals/apr_1`)).status).toBe(401);
+    // The signature binds the approval id: a captured pull cannot be replayed for another approval.
+    const replayed = await tc.fetch(`/hooks/hitl/${sourceId}/approvals/apr_2`, {
+      headers: await standardWebhookHeaders(webhook.secret, "msg_7", now, "GET approvals/apr_1"),
+    });
+    expect(replayed.status).toBe(401);
+    // An empty tenant never reaches the default chain.
+    const empty = JSON.stringify({
+      type: "approval.requested",
+      data: { ...JSON.parse(body).data, approval_id: "apr_9", tenant: "" },
+    });
+    expect((await post(empty, await standardWebhookHeaders(webhook.secret, "msg_8", now, empty))).status).toBe(400);
   });
 
   it("retries an unreachable gate with the same bytes and message id, then records answer_undelivered and assumes nothing", async () => {

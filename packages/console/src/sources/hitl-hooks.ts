@@ -21,7 +21,12 @@ const ApprovalRequestSchema = z.object({
   rules: z.array(z.string()).default([]),
   reason: z.string().max(4000).default(""),
   requester: z.string().max(256).nullable().default(null),
-  tenant: z.string().max(128).nullable().default(null),
+  // The same tenant rule as everywhere else (wire 3.3): never "", which would collide with the default chain.
+  tenant: z
+    .string()
+    .regex(/^[A-Za-z0-9._:-]{1,128}$/)
+    .nullable()
+    .default(null),
   expires_at: z.iso.datetime({ offset: true }),
   approver: z.string().min(1).max(256),
   to: z.string().nullable().default(null),
@@ -152,7 +157,8 @@ export class HitlHooks {
    */
   async status(sourceId: string, approvalId: string, request: Request): Promise<Response> {
     const source = await this.sources.hitl(sourceId);
-    const payload = source?.protocol === "console" ? statusRequestPayload(approvalId) : "";
+    // Both protocols sign `GET approvals/<id>`, so a captured request cannot be replayed for another approval.
+    const payload = statusRequestPayload(approvalId);
     const check = await this.#verify(source, request.headers, payload);
     if (!source) return json(404, { code: "console.not_found" });
     if (!check.ok) return json(401, { code: "console.unauthorized", reason: check.code });

@@ -5,10 +5,12 @@ import {
   flatOrder,
   GROUP_CAP,
   groupInbox,
+  newestCopy,
   nextAfter,
   step,
   upsertItem,
 } from "../src/features/inbox/model";
+import { isInteractive, isTyping } from "../src/lib/hooks";
 import { item } from "./fixtures";
 
 describe("inbox ordering (DESIGN 6.4)", () => {
@@ -135,5 +137,42 @@ describe("why an item cannot be answered", () => {
   it("treats decided items and server-side refusals as unanswerable", () => {
     expect(answerBlock(item({ status: "approved" }), ctx)?.code).toBe("decided");
     expect(answerBlock(item({ answerable: false }), ctx)?.code).toBe("not_answerable");
+  });
+});
+
+describe("never going backwards (review M1)", () => {
+  it("a late pending copy never replaces a decided one", () => {
+    const decided = item({ key: "a", status: "approved" });
+    expect(upsertItem([decided], { ...decided, status: "pending" })[0]!.status).toBe("approved");
+  });
+  it("after a digest mismatch the refetched copy, received later, wins", () => {
+    const stale = item({ key: "a", digest: "sha256:old", action: { tool_name: "Bash", args: { command: "ls" } } });
+    const fresh = { ...stale, digest: "sha256:new", action: { tool_name: "Bash", args: { command: "rm -rf /" } } };
+    expect(newestCopy(stale, fresh, 100, 200)?.digest).toBe("sha256:new");
+    expect(newestCopy(stale, fresh, 300, 200)?.digest).toBe("sha256:old");
+    expect(newestCopy(undefined, fresh)?.digest).toBe("sha256:new");
+    expect(newestCopy(stale, undefined)?.digest).toBe("sha256:old");
+    const decided = { ...stale, status: "denied" as const };
+    expect(newestCopy(decided, fresh, 0, 999)?.status).toBe("denied");
+    expect(newestCopy(fresh, decided, 999, 0)?.status).toBe("denied");
+  });
+});
+
+describe("keyboard targets (review H1)", () => {
+  it("Enter belongs to buttons, links and fields, not to the page", () => {
+    const button = document.createElement("button");
+    const inner = document.createElement("span");
+    button.appendChild(inner);
+    const input = document.createElement("input");
+    const checkbox = Object.assign(document.createElement("input"), { type: "checkbox" });
+    const div = document.createElement("div");
+    expect(isInteractive(button)).toBe(true);
+    expect(isInteractive(inner)).toBe(true);
+    expect(isInteractive(input)).toBe(true);
+    expect(isInteractive(checkbox)).toBe(true);
+    expect(isInteractive(div)).toBe(false);
+    expect(isInteractive(null)).toBe(false);
+    expect(isTyping(checkbox)).toBe(false);
+    expect(isTyping(document.createElement("textarea"))).toBe(true);
   });
 });

@@ -139,6 +139,6 @@ describe("HITL default secret redaction (hitl 0e7a817)", () => {
     void refund({ amount: 3, token: "tok_123456" }).catch(() => {});
     const item = await until(() => tc.inbox.items()[0]);
     expect(item).toMatchObject({ redacted: true, can_edit: false });
-    expect((item.action.args as { token: string }).token).toMatch(/^\[redacted sha256:[0-9a-f]{12}\]$/);
+    expect((item.action.args as { token: string }).token).toMatch(/^\[redacted( [a-z0-9]+:[0-9a-f]+)?\]$/);
   });
 });

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { LOCAL_CLI_CREATOR } from "../auth/auth.js";
 import type { Scope } from "../auth/principal.js";
 import { ConsoleApiError, ConsoleClient } from "../client/index.js";
 import { type ConsoleApp, type ConsoleOptions, createConsole } from "../console.js";
@@ -116,7 +117,7 @@ async function cliToken(app: ConsoleApp, home: string): Promise<string> {
   )
     return existing;
   app.services.auth.revokeToken("cli");
-  const { token } = await app.services.auth.createToken("cli", CLI_SCOPES, { createdBy: "console:cli" });
+  const { token } = await app.services.auth.createToken("cli", CLI_SCOPES, { createdBy: LOCAL_CLI_CREATOR });
   fs.rmSync(file, { force: true });
   writePrivateFile(file, `${token}\n`);
   return token;

@@ -38,12 +38,14 @@ import {
   type ConsoleIdentity,
   fileVault,
   type IdentityVault,
+  keychainEntry,
   keychainVault,
   loadOrCreateIdentity,
   memoryVault,
 } from "./store/identity.js";
 import { loadOrCreateReviewKey, type ReviewKey } from "./store/review-key.js";
 import { type SecretBox, secretBox } from "./store/secrets.js";
+import { resealPlaintext } from "./store/secrets-audit.js";
 
 export interface ConsoleOptions {
   /** Console's home. Default `~/.viewport/console` (`VIEWPORT_CONSOLE_HOME`). `false`: everything in memory. */
@@ -195,6 +197,8 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     const identityVault =
       options.identityVault ?? (home ? ((await keychainVault(home)) ?? fileVault(home, box)) : memoryVault());
     const identity = await loadOrCreateIdentity(identityVault);
+    // Plaintext left from before an encryption key was set is sealed now (review M5).
+    await resealPlaintext(db, box, home, identityVault);
     const now = () => isoAt(clock.now());
 
     const proof = options.proof ?? buildProof(config, options, env);
@@ -204,6 +208,8 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       ...(config.auth.default_role ? { defaultRole: config.auth.default_role } : {}),
     });
     for (const [id, user] of Object.entries(config.users)) auth.upsertUser(id, user.role, user.tenants, "config");
+    // A user removed from console.yaml is removed here too, with their sessions (review M2).
+    auth.pruneConfigUsers(Object.keys(config.users));
 
     const registry = new DaemonRegistry(db, box, now);
     const sessions = new SessionStore(db, now);
@@ -246,10 +252,14 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       boundUrl ??
       `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
     let reviewKeyPromise: Promise<ReviewKey> | undefined;
-    const reviewKey = () => (reviewKeyPromise ??= loadOrCreateReviewKey(db, box));
+    const reviewKeychain =
+      home && identityVault.kind === "keychain"
+        ? await keychainEntry("viewport-console-review", path.resolve(home))
+        : undefined;
+    const reviewKey = () => (reviewKeyPromise ??= loadOrCreateReviewKey(db, box, reviewKeychain));
     const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey);
     for (const source of config.sources) await sources.add(source as SourceInput);
-    const stores = new HitlStores();
+    const stores = new HitlStores((source) => sources.storeTarget(source));
     const receipts = new ReceiptSources(chain, sources, stores);
     const inbox = new Inbox({
       reviewKey,

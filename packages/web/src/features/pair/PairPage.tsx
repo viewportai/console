@@ -40,7 +40,7 @@ export function pairFailure(error: unknown): { title: string; body: string; retr
   if (e.message.includes("pair_offer_invalid") || claimed.includes("pair_offer_invalid"))
     return {
       title: "This link is used or expired",
-      body: "If you did not use it, run `viewport-daemon peers` on the daemon and revoke anything you don't recognize.",
+      body: "If you did not use it, run `viewport-daemon peers ls` on the daemon and revoke anything you don't recognize.",
       retry: false,
     };
   if (e.code === "console.pair_target_forbidden")
@@ -100,7 +100,7 @@ export function PairPage() {
     setState({ step: "pairing", preview: p, since: Date.now() });
     try {
       const result = await client.daemons.pair(link);
-      clearCaptured();
+      clearCaptured("/pair");
       setLink(null);
       await queries.invalidateQueries({ queryKey: qk.daemons });
       setState({ step: "done", result });
@@ -155,7 +155,7 @@ export function PairPage() {
             </p>
             <p className="mt-1 text-sm text-muted">
               On the daemon's machine, <code className="font-mono text-[12.5px] text-ink">viewport-daemon pair</code>{" "}
-              prints a link and a QR code. Open it here, or paste it.
+              prints a link. Open it here, or paste it.
             </p>
             <div className="mt-3 flex gap-2">
               <input
@@ -251,7 +251,7 @@ export function PairPage() {
                 <Button
                   variant="ghost"
                   onClick={() => {
-                    clearCaptured();
+                    clearCaptured("/pair");
                     void navigate({ to: "/daemons" });
                   }}
                   disabled={state.step === "pairing"}

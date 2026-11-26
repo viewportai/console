@@ -11,20 +11,20 @@ import {
 } from "@remixicon/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type AnswerResult, ConsoleApiError, type DaemonView, type InboxItem } from "@viewportai/console/client";
+import { type AnswerResult, ConsoleApiError, type InboxItem } from "@viewportai/console/client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton, Dialog, ErrorState, Kbd, Notice, Pill, Skeleton } from "../../components/kit";
 import { JsonView, Visible } from "../../components/text";
 import { describeError, useApp } from "../../lib/app";
-import { isTyping, useNow } from "../../lib/hooks";
+import { isInteractive, isTyping, useNow } from "../../lib/hooks";
 import { diffLines, parseJson, pretty } from "../../lib/json";
-import { qk } from "../../lib/queries";
+import { daemonsQuery, type InboxMeta, qk } from "../../lib/queries";
 import { formatCountdown, formatTime, relativeTime, remainingMs, urgency } from "../../lib/time";
 import { hasBidi } from "../../lib/visible";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { type ConversationRow, foldConversation } from "../sessions/model";
-import { answerBlock, nextAfter, upsertItem } from "./model";
+import { answerBlock, newestCopy, nextAfter, upsertItem } from "./model";
 
 type Armed = "approve" | "deny" | null;
 type Outcome = { result: AnswerResult } | { error: unknown };
@@ -35,15 +35,11 @@ export function InboxDetail({
   itemKey,
   listed,
   order,
-  daemon,
-  skewMs,
   onOpen,
 }: {
   itemKey: string;
   listed: InboxItem | undefined;
   order: readonly InboxItem[];
-  daemon: DaemonView | undefined;
-  skewMs: number;
   onOpen: (key: string | undefined, replace?: boolean) => void;
 }) {
   const { client, perms, serverOffsetMs } = useApp();
@@ -56,7 +52,15 @@ export function InboxDetail({
       return item as InboxItem;
     },
   });
-  const item = newest(listed, fetched.data);
+  // The list's copy and the direct fetch can disagree (live pushes, a refetch after a digest mismatch).
+  const listedAt = queries.getQueryState(qk.inbox)?.dataUpdatedAt ?? 0;
+  const item = newestCopy(listed, fetched.data, listedAt, fetched.dataUpdatedAt);
+  // The item's own source decides online state and skew: an item outside the loaded list still has a daemon.
+  const daemons = useQuery(daemonsQuery(client));
+  const meta = queries.getQueryData<InboxMeta>(qk.inboxMeta);
+  const daemon = item?.source.kind === "daemon" ? daemons.data?.find((d) => d.daemon_id === item.source.id) : undefined;
+  const skewMs =
+    item?.source.kind === "daemon" ? (meta?.clock_skew_ms[item.source.id] ?? daemon?.clock_skew_ms ?? 0) : 0;
   const now = useNow(1000);
   const [armed, setArmed] = useState<Armed>(null);
   const [reason, setReason] = useState("");
@@ -72,9 +76,11 @@ export function InboxDetail({
   const block = item
     ? answerBlock(item, {
         canApprove: perms.approve,
-        sourceOnline: item.source.kind !== "daemon" || daemon?.connection.status === "online",
+        // Unknown until the daemons load: never call a daemon offline that Console has not reported on.
+        sourceOnline: item.source.kind !== "daemon" || !daemons.data || daemon?.connection.status === "online",
         sourceName,
-        expiresLabel: formatTime(item.expires_at),
+        // `expires_at` is on the daemon's clock: shown in this browser's time.
+        expiresLabel: formatTime(new Date(Date.parse(item.expires_at) - skewMs - serverOffsetMs).toISOString()),
       })
     : undefined;
   const expired = item?.status === "pending" && ms <= 0;
@@ -119,7 +125,8 @@ export function InboxDetail({
       setOutcome({ error });
       if (error instanceof ConsoleApiError && error.code === "console.digest_mismatch") {
         // A stale tab: reload the item so the person reviews what is current before answering again.
-        await fetched.refetch();
+        const fresh = await fetched.refetch();
+        if (fresh.data) queries.setQueryData<InboxItem[]>(qk.inbox, (old) => upsertItem(old ?? [], fresh.data!));
       }
     } finally {
       setBusy(false);
@@ -147,6 +154,12 @@ export function InboxDetail({
         e.preventDefault();
         setEditing(true);
       } else if (e.key === "Enter" && armed) {
+        // Enter on a focused control belongs to that control (a focused Deny denies); it confirms the armed answer
+        // only when focus is not on anything interactive.
+        if (isInteractive(e.target)) {
+          setArmed(null);
+          return;
+        }
         e.preventDefault();
         void send(armed);
       }
@@ -208,7 +221,11 @@ export function InboxDetail({
                     · "<Visible text={item.session.name} />"
                   </span>
                 )}
-                {item.tenant && <span className="font-mono text-[12px]">· {item.tenant}</span>}
+                {item.tenant && (
+                  <span className="font-mono text-[12px]">
+                    · <Visible text={item.tenant} />
+                  </span>
+                )}
                 {item.actor && (
                   <span>
                     · requested by <Visible text={item.actor} className="font-mono text-[12px]" />
@@ -262,7 +279,7 @@ export function InboxDetail({
                   them against the digest before they can be answered.
                 </div>
               ) : (
-                <JsonView value={item.action.args} />
+                <JsonView value={item.action.args} redacted={item.redacted} />
               )}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-muted">
@@ -279,7 +296,7 @@ export function InboxDetail({
               )}
               {item.action.call_id && (
                 <span>
-                  call <span className="font-mono">{item.action.call_id}</span>
+                  call <Visible text={item.action.call_id} className="font-mono" />
                 </span>
               )}
               {item.requested_at && <span>requested {relativeTime(item.requested_at, now)}</span>}
@@ -398,6 +415,7 @@ export function InboxDetail({
                   size="md"
                   className="flex-1 sm:flex-none"
                   onClick={() => void send("deny")}
+                  onFocus={() => armed === "approve" && setArmed(null)}
                   loading={busy && armed !== "approve"}
                   disabled={!answerable}
                   data-armed={armed === "deny" || undefined}
@@ -415,6 +433,7 @@ export function InboxDetail({
                     armed === "approve" && "ring-2 ring-ink/30 ring-offset-2 ring-offset-surface",
                   )}
                   onClick={() => void send("approve")}
+                  onFocus={() => armed === "deny" && setArmed(null)}
                   loading={busy && armed === "approve"}
                   disabled={!answerable}
                   data-armed={armed === "approve" || undefined}
@@ -440,15 +459,6 @@ export function InboxDetail({
       )}
     </div>
   );
-}
-
-/** The newer of two copies of an item: a pending copy never replaces a decided one. */
-function newest(a: InboxItem | undefined, b: InboxItem | undefined): InboxItem | undefined {
-  if (!a) return b;
-  if (!b) return a;
-  if (a.status !== "pending" && b.status === "pending") return a;
-  if (b.status !== "pending" && a.status === "pending") return b;
-  return a;
 }
 
 function StatusPill({ item }: { item: InboxItem }) {

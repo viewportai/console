@@ -67,13 +67,16 @@ const DARK: ITheme = {
  * emulator's window reports are off.
  */
 export default function Terminal({
-  records,
+  outputs,
+  outputRewinds,
   version,
   daemonId,
   sessionId,
   interactive,
 }: {
-  records: readonly EventRecordLike[];
+  /** The stream's `output` events in seq order (append-only between rewinds). */
+  outputs: readonly EventRecordLike[];
+  outputRewinds: number;
   version: number;
   daemonId: string;
   sessionId: string;
@@ -82,7 +85,7 @@ export default function Terminal({
   const { client } = useApp();
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
-  const written = useRef<{ seqs: Set<number>; last: number }>({ seqs: new Set(), last: 0 });
+  const written = useRef<{ count: number; rewinds: number }>({ count: 0, rewinds: 0 });
   const [size, setSize] = useState<{ cols: number; rows: number } | null>(null);
 
   // Create the emulator once.
@@ -106,7 +109,8 @@ export default function Terminal({
     t.loadAddon(fit);
     t.open(el);
     term.current = t;
-    written.current = { seqs: new Set(), last: 0 };
+    // A fresh emulator: the next write pass starts from the first output.
+    written.current = { count: 0, rewinds: -1 };
     const doFit = () => {
       try {
         fit.fit();
@@ -130,26 +134,20 @@ export default function Terminal({
     };
   }, []);
 
-  // Write output in seq order. A hole filled below what was written means a rewrite from the start.
+  // Write output incrementally in seq order. A hole filled below what was written (a rewind) means a rewrite.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is the stream's change signal
   useEffect(() => {
     const t = term.current;
     if (!t) return;
     const w = written.current;
-    const outputs = records.filter((r) => r.event.type === "output");
-    const late = outputs.some((r) => r.seq < w.last && !w.seqs.has(r.seq));
-    if (late) {
+    if (w.rewinds !== outputRewinds) {
       t.reset();
-      w.seqs.clear();
-      w.last = 0;
+      w.count = 0;
+      w.rewinds = outputRewinds;
     }
-    for (const r of outputs) {
-      if (w.seqs.has(r.seq)) continue;
-      t.write(outputBytes(r.event));
-      w.seqs.add(r.seq);
-      w.last = Math.max(w.last, r.seq);
-    }
-  }, [records, version]);
+    for (let i = w.count; i < outputs.length; i++) t.write(outputBytes(outputs[i]!.event));
+    w.count = outputs.length;
+  }, [outputs, outputRewinds, version]);
 
   // Operator input: connected only for controllers on a live session.
   useEffect(() => {
@@ -181,7 +179,7 @@ export default function Terminal({
     };
   }, [interactive, client, daemonId, sessionId]);
 
-  const hasOutput = records.some((r) => r.event.type === "output");
+  const hasOutput = outputs.length > 0;
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-1.5 text-[11.5px] text-muted md:px-6">

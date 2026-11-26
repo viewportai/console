@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { ConsoleError } from "../errors.js";
 
 /** Where Console keeps its database, identity and lock (DESIGN 3.3). On the daemon sandbox's deny list, when the daemon enforces child isolation. */
@@ -83,31 +84,68 @@ export function ensureHome(home: string): void {
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) fs.chmodSync(home, 0o700);
 }
 
-/** One writer per home: `console.lock`, created exclusively and never stolen by guessing whether a PID is alive. */
+/**
+ * One writer per home (DESIGN 3.3). `console.lock` is a SQLite file held in an exclusive transaction for the life
+ * of the process: the OS releases SQLite's file locks when the process dies, so a crash never leaves a lock that
+ * blocks the next start (review M7), and no PID is ever guessed.
+ */
 export class HomeLock {
-  private constructor(readonly file: string) {}
+  private constructor(
+    readonly file: string,
+    private readonly db: DatabaseSync,
+  ) {}
 
   static acquire(home: string): HomeLock {
     const file = path.join(home, "console.lock");
+    let db: DatabaseSync;
     try {
-      const fd = fs.openSync(file, "wx", 0o600);
-      fs.writeSync(fd, `${JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() })}\n`);
-      fs.closeSync(fd);
+      db = HomeLock.#open(file);
     } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new ConsoleError(
-          "console.home_locked",
-          `Another Console owns ${home}. Stop it first; remove ${file} only if you are sure it is gone.`,
-          { details: { lock: file } },
-        );
-      }
+      if (/not a database/i.test(String((cause as Error).message))) {
+        // A lock file from an earlier format carries no OS lock: replace it.
+        fs.rmSync(file, { force: true });
+        db = HomeLock.#open(file);
+      } else throw HomeLock.#refuse(home, file, cause);
+    }
+    try {
+      db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
+    } catch (cause) {
+      db.close();
+      throw HomeLock.#refuse(home, file, cause);
+    }
+    return new HomeLock(file, db);
+  }
+
+  static #open(file: string): DatabaseSync {
+    try {
+      const db = new DatabaseSync(file, { timeout: 0 } as never);
+      db.exec("PRAGMA busy_timeout = 0");
+      db.exec("CREATE TABLE IF NOT EXISTS owner (pid INTEGER)");
+      fs.chmodSync(file, 0o600);
+      return db;
+    } catch (cause) {
+      if (/locked|busy/i.test(String((cause as Error).message))) throw cause;
+      if (/not a database/i.test(String((cause as Error).message))) throw cause;
       throw new ConsoleError("console.home_invalid", `Could not create ${file}.`, { cause });
     }
-    return new HomeLock(file);
+  }
+
+  static #refuse(home: string, file: string, cause: unknown): ConsoleError {
+    if (cause instanceof ConsoleError) return cause;
+    return new ConsoleError("console.home_locked", `Another Console owns ${home}. Stop it first.`, {
+      details: { lock: file },
+      cause,
+    });
   }
 
   release(): void {
-    fs.rmSync(this.file, { force: true });
+    if (!this.db.isOpen) return;
+    try {
+      this.db.exec("ROLLBACK");
+    } catch {
+      // nothing to roll back
+    }
+    this.db.close();
   }
 }
 

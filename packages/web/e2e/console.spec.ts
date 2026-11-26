@@ -68,6 +68,24 @@ test("answers a daemon approval from the inbox with the keyboard, and the receip
   await w.assertClean();
 });
 
+test("Enter on a focused Deny never approves, even with Approve armed", async ({ page }) => {
+  const file = `src/e2e-h1-${Date.now()}.ts`;
+  await control(`/agent?file=${encodeURIComponent(file)}`);
+  await signIn(page, "/inbox");
+  await page.getByTestId("inbox-list").getByText(file).click();
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("a");
+  await expect(page.locator('[data-armed="true"]')).toContainText("Approve");
+  await page.getByRole("button", { name: /Deny/ }).focus();
+  await expect(page.locator('[data-armed="true"]')).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("inbox-list").getByText(file)).toHaveCount(0);
+  await page.goto("/inbox?view=recent");
+  await page.getByTestId("inbox-list").getByText(file).click();
+  await expect(page.getByTestId("inbox-detail")).toContainText("Denied by");
+  await expect(page.getByTestId("inbox-detail")).not.toContainText("Approved by");
+});
+
 test("answers a HITL gate's approval, with the policy reason shown as policy", async ({ page }) => {
   const order = `A-${Date.now()}`;
   await control(`/refund?order=${order}&amount=75`);

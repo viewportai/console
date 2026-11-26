@@ -107,3 +107,35 @@ describe("hitl sources through the client", () => {
     await expect(admin.sources.approvals("src_missing")).rejects.toMatchObject({ status: 404 });
   });
 });
+
+describe("error bodies that are not JSON", () => {
+  const client = (status: number, body: string, statusText = "") =>
+    new ConsoleClient({
+      url: "http://c.test",
+      token: "t",
+      fetch: (async () => new Response(body, { status, statusText })) as never,
+    });
+  it("carry the HTTP status and plain words, never the body", async () => {
+    await expect(client(502, "<html>Bad gateway</html>", "Bad Gateway").me()).rejects.toMatchObject({
+      status: 502,
+      code: "console.unavailable",
+      message: "Console answered 502 Bad Gateway without a JSON error.",
+    });
+    await expect(client(401, "nope").me()).rejects.toMatchObject({ status: 401, code: "console.unauthorized" });
+    await expect(client(403, "x").me()).rejects.toMatchObject({ code: "console.forbidden" });
+    await expect(client(404, "x").me()).rejects.toMatchObject({ code: "console.not_found" });
+    await expect(client(429, "x").me()).rejects.toMatchObject({ code: "console.rate_limited" });
+    await expect(client(501, "x").me()).rejects.toMatchObject({ code: "console.not_supported" });
+    await expect(client(400, "x").me()).rejects.toMatchObject({ code: "console.invalid_request" });
+    await expect(client(200, "not json").me()).rejects.toMatchObject({ status: 200, code: "console.invalid_response" });
+  });
+  it("keeps a JSON error's code, and survives a JSON body that is not an object", async () => {
+    await expect(
+      client(409, JSON.stringify({ code: "console.conflict", message: "taken" })).me(),
+    ).rejects.toMatchObject({
+      code: "console.conflict",
+      message: "taken",
+    });
+    await expect(client(500, "null").me()).rejects.toMatchObject({ code: "console.internal" });
+  });
+});

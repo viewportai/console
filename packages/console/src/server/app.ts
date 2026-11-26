@@ -13,17 +13,19 @@ import {
   requireScope,
   requireTenant,
   roleOf,
+  SCOPES,
   type Scope,
   tenantScope,
 } from "../auth/principal.js";
 import { isoNow } from "../clock.js";
 import type { ConsoleServices } from "../console.js";
-import { ConsoleError, toConsoleError } from "../errors.js";
+import { ConsoleError, isConsoleError, toConsoleError } from "../errors.js";
 import type { InboxStatus } from "../inbox/item.js";
 import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
 import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
 import type { SourceInput, SourceKind } from "../sources/registry.js";
+import { plaintextSecrets } from "../store/secrets-audit.js";
 import { RunSource } from "../trajectories/store.js";
 import { sha256Hex, utf8Length } from "../util/encoding.js";
 import { checkHost, checkOrigin, SECURITY_HEADERS } from "./security.js";
@@ -31,6 +33,10 @@ import { checkHost, checkOrigin, SECURITY_HEADERS } from "./security.js";
 type Env = { Variables: { principal: Principal } };
 
 const MAX_BODY_BYTES = 1_000_000;
+/** Daemon pages one trajectory request may pull: 20 pages of up to 5,000 events. */
+const MAX_TRAJECTORY_PAGES = 20;
+/** Daemon reads one principal may run at once (events, trajectory). */
+const MAX_READS_PER_PRINCIPAL = 4;
 const REQUEST_ID_TTL_MS = 10 * 60_000;
 
 /** The TCP peer of the request, from `@hono/node-server` bindings or an embedding host's `{ remoteAddress }`. */
@@ -118,13 +124,22 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       remoteAddress: remoteAddressOf(c.env),
     });
     if (!principal) throw new ConsoleError("console.unauthorized", "Sign in, or send a bearer token.");
+    // Every route reads something: a token without `read` may only ask who it is or sign out.
+    if (!["/api/v1/me", "/api/v1/logout"].includes(c.req.path)) requireScope(principal, "read");
     c.set("principal", principal);
     await next();
   });
 
   const who = (c: Context<Env>) => c.get("principal");
+  /** Console-wide administration. A tenant-scoped principal never administers: its scope could not be held. */
   const admin = (c: Context<Env>) => {
     requireScope(who(c), "admin");
+    unscoped(c);
+    return who(c);
+  };
+  const unscoped = (c: Context<Env>) => {
+    if (who(c).tenants !== null)
+      throw new ConsoleError("console.forbidden", "Tenant-scoped principals cannot administer Console.");
     return who(c);
   };
 
@@ -153,7 +168,13 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   });
 
   app.post("/api/v1/login/links", async (c) => {
-    admin(c);
+    // A sign-in link opens a full admin session, `approve` included: only a principal that already holds
+    // `approve`, or the local CLI's own token (approve-equivalent by the same-OS-user boundary), may mint one.
+    const p = admin(c);
+    if (!p.scopes.has("approve") && !p.localCli)
+      throw new ConsoleError("console.forbidden", "Minting a sign-in link needs the approve permission.", {
+        details: { needs: "approve" },
+      });
     const token = await s.auth.mintSignIn();
     return c.json({ url: `${s.config.public_url ?? new URL(c.req.url).origin}/login#t=${token}` }, 201);
   });
@@ -259,34 +280,58 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       cursor.output_cached && cursor.contiguous_through >= Math.min(cursor.latest_seq, afterSeq + limit);
     if (!holdsRange && s.hub.isOnline(daemonId)) {
       const page = await s.hub.fetchEvents(daemonId, sessionId, afterSeq, limit);
-      const cached = new Map(s.cache.read(daemonId, sessionId, { afterSeq, limit }).map((e) => [e.seq, e]));
-      // Serve what the cache holds after redaction; fall back to the daemon's copy only for uncached output.
-      const events: EventRecord[] = page.events.map((e) => cached.get(e.seq) ?? e);
+      // Every event from the daemon goes through the same redactor as the cache, whether or not it is cached.
+      const events: EventRecord[] = page.events.flatMap((e) => {
+        const redacted = s.cache.redact(daemonId, e);
+        return redacted ? [redacted] : [];
+      });
       return { events, more: page.more, source: "daemon" as const };
     }
     const events = s.cache.read(daemonId, sessionId, { afterSeq, limit });
     return { events, more: events.length === limit, source: "cache" as const };
   };
 
+  const reading = new Map<string, number>();
+  /** At most MAX_READS_PER_PRINCIPAL daemon reads per principal at once; one viewer cannot monopolize a daemon. */
+  const limited = async <T>(c: Context<Env>, run: () => Promise<T>): Promise<T> => {
+    const key = who(c).by;
+    const now = reading.get(key) ?? 0;
+    if (now >= MAX_READS_PER_PRINCIPAL)
+      throw new ConsoleError("console.rate_limited", "Too many daemon reads at once; wait for the others to finish.");
+    reading.set(key, now + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (reading.get(key) ?? 1) - 1;
+      if (left === 0) reading.delete(key);
+      else reading.set(key, left);
+    }
+  };
+
   app.get("/api/v1/daemons/:daemon_id/sessions/:session_id/events", async (c) => {
     const session = sessionFor(c);
     const q = c.req.query();
-    const page = await readEvents(session.daemon_id, session.id, int(q.after_seq, 0), int(q.limit, 500, 1, 5000));
+    const page = await limited(c, () =>
+      readEvents(session.daemon_id, session.id, int(q.after_seq, 0), int(q.limit, 500, 1, 5000)),
+    );
     return c.json({ ...page, cursor: s.cache.cursor(session.daemon_id, session.id) });
   });
 
-  app.get("/api/v1/daemons/:daemon_id/sessions/:session_id/trajectory", async (c) => {
-    const session = sessionFor(c);
-    const events: SessionEvent[] = [];
-    let after = 0;
-    for (let i = 0; i < 1000; i++) {
-      const page = await readEvents(session.daemon_id, session.id, after, 5000);
-      events.push(...page.events.map((e) => ({ ...e.event, seq: e.seq, at: e.at }) as SessionEvent));
-      if (!page.more || page.events.length === 0) break;
-      after = page.events.at(-1)!.seq;
-    }
-    return c.json(toTrajectory(events, { info: session }));
-  });
+  app.get("/api/v1/daemons/:daemon_id/sessions/:session_id/trajectory", async (c) =>
+    limited(c, async () => {
+      const session = sessionFor(c);
+      const events: SessionEvent[] = [];
+      let after = 0;
+      // Bounded: one request pulls at most MAX_TRAJECTORY_PAGES pages from the daemon (review M3).
+      for (let i = 0; i < MAX_TRAJECTORY_PAGES; i++) {
+        const page = await readEvents(session.daemon_id, session.id, after, 5000);
+        events.push(...page.events.map((e) => ({ ...e.event, seq: e.seq, at: e.at }) as SessionEvent));
+        if (!page.more || page.events.length === 0) break;
+        after = page.events.at(-1)!.seq;
+      }
+      return c.json(toTrajectory(events, { info: session }));
+    }),
+  );
 
   /** Client request ids, deduped for 10 minutes per principal (DESIGN 3.7). */
   const once = async <T>(p: Principal, requestId: string | undefined, run: () => Promise<T>): Promise<T> => {
@@ -294,21 +339,53 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     if (typeof requestId !== "string" || requestId.length > 128)
       throw new ConsoleError("console.invalid_request", "request_id is at most 128 characters.");
     s.db.run("DELETE FROM request_ids WHERE at < ?", s.clock.now() - REQUEST_ID_TTL_MS);
-    const seen = s.db.get<{ result: string }>(
-      "SELECT result FROM request_ids WHERE principal = ? AND request_id = ?",
-      p.by,
-      requestId,
-    );
-    if (seen) return JSON.parse(seen.result) as T;
-    const result = await run();
-    s.db.run(
-      "INSERT OR REPLACE INTO request_ids (principal, request_id, result, at) VALUES (?, ?, ?, ?)",
-      p.by,
-      requestId,
-      JSON.stringify(result),
-      s.clock.now(),
-    );
-    return result;
+    // Record the request as pending before anything is sent: the insert is atomic, so two concurrent retries
+    // cannot both send (review M4, DESIGN 3.7).
+    const claimed =
+      s.db.run(
+        "INSERT OR IGNORE INTO request_ids (principal, request_id, result, at) VALUES (?, ?, ?, ?)",
+        p.by,
+        requestId,
+        JSON.stringify({ state: "pending" }),
+        s.clock.now(),
+      ).changes > 0;
+    if (!claimed) {
+      const seen = JSON.parse(
+        s.db.get<{ result: string }>(
+          "SELECT result FROM request_ids WHERE principal = ? AND request_id = ?",
+          p.by,
+          requestId,
+        )!.result,
+      ) as { state: "pending" | "unknown" | "done"; result?: T };
+      if (seen.state === "done") return seen.result as T;
+      throw new ConsoleError(
+        "console.conflict",
+        seen.state === "pending"
+          ? "This request is still being sent."
+          : "This request may have reached the daemon. Check the session's events before sending it again with a new request_id.",
+        { details: { request_id: requestId, state: seen.state } },
+      );
+    }
+    const record = (value: unknown) =>
+      s.db.run(
+        "UPDATE request_ids SET result = ? WHERE principal = ? AND request_id = ?",
+        JSON.stringify(value),
+        p.by,
+        requestId,
+      );
+    try {
+      const result = await run();
+      record({ state: "done", result });
+      return result;
+    } catch (error) {
+      // The daemon answered with an error: nothing happened, the same request id may be retried. Without an answer
+      // (offline, timeout) the outcome is unknown and a retry must not resend blindly.
+      // A transport failure after sending carries `details.transport`; the pre-send offline check does not.
+      if (isConsoleError(error, "console.daemon_offline") && error.details?.transport !== undefined)
+        record({ state: "unknown" });
+      else s.db.run("DELETE FROM request_ids WHERE principal = ? AND request_id = ?", p.by, requestId);
+      throw error;
+    }
   };
 
   app.post("/api/v1/daemons/:daemon_id/sessions", async (c) => {
@@ -419,17 +496,17 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   app.get("/api/v1/inbox", (c) => {
     const p = who(c);
     const q = c.req.query();
-    const scope = tenantScope(p, q.tenant);
-    const items = s.inbox
-      .list(p, {
-        ...(q.status ? { status: q.status as InboxStatus } : {}),
-        ...(q.source_id ? { source_id: q.source_id } : {}),
-        limit: int(q.limit, 500, 1, 2000),
-      })
-      .filter((i) => scope === null || (i.tenant !== null && scope.includes(i.tenant)));
+    const page = s.inbox.page(p, {
+      ...(q.status ? { status: q.status as InboxStatus } : {}),
+      ...(q.source_id ? { source_id: q.source_id } : {}),
+      ...(q.tenant ? { tenant: q.tenant } : {}),
+      ...(q.after ? { after: q.after } : {}),
+      limit: int(q.limit, 500, 1, 2000),
+    });
     return c.json({
-      items,
-      counts: s.inbox.counts(p),
+      items: page.items,
+      next: page.next,
+      counts: s.inbox.counts(p, q.tenant || undefined),
       clock_skew_ms: Object.fromEntries(s.registry.list().map((r) => [r.daemon_id, s.hub.skew(r.daemon_id)])),
     });
   });
@@ -587,8 +664,12 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const input = await body<{ name?: string; scopes?: Scope[]; tenants?: string[] | null }>(c);
     if (typeof input.name !== "string" || !Array.isArray(input.scopes))
       throw new ConsoleError("console.invalid_request", "name and scopes are required.");
-    if (p.tenants !== null && (input.tenants == null || input.tenants.some((t) => !p.tenants!.includes(t))))
-      throw new ConsoleError("console.forbidden", "A tenant-scoped admin can only create tokens for their tenants.");
+    // A principal grants only scopes it holds.
+    const beyond = input.scopes.filter((scope) => SCOPES.includes(scope) && !p.scopes.has(scope));
+    if (beyond.length > 0)
+      throw new ConsoleError("console.forbidden", `You cannot grant scopes you do not hold: ${beyond.join(", ")}.`, {
+        details: { scopes: beyond },
+      });
     const { token, record } = await s.auth.createToken(input.name, input.scopes, {
       tenants: input.tenants ?? null,
       createdBy: p.by,
@@ -621,25 +702,53 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     return c.json({ user });
   });
 
+  app.delete("/api/v1/users/:id", async (c) => {
+    const p = admin(c);
+    const id = c.req.param("id");
+    if (id === LOCAL_USER) throw new ConsoleError("console.forbidden", "The local user cannot be removed.");
+    if (!s.auth.removeUser(id)) throw new ConsoleError("console.not_found", "No such user.");
+    await audit(s.ids.next("op"), p, { action: "user_remove", target: id });
+    return c.json({});
+  });
+
+  /** End every session, or one user's (review M2). Live sockets of those sessions close within seconds. */
+  app.post("/api/v1/auth/revoke-sessions", async (c) => {
+    const p = admin(c);
+    const input = await body<{ user_id?: string }>(c);
+    const revoked = s.auth.revokeSessions(typeof input.user_id === "string" ? input.user_id : undefined);
+    await audit(s.ids.next("op"), p, { action: "sessions_revoke", target: input.user_id ?? "*" });
+    return c.json({ revoked });
+  });
+
   // ---- identity and doctor ------------------------------------------------------------------------------
-  app.get("/api/v1/identity", (c) =>
-    c.json({
-      peer_id: s.identity.peerId,
-      fingerprint: formatFingerprint(s.identity.peerId),
-      storage: s.identityVault.kind,
-    }),
+  app.get(
+    "/api/v1/identity",
+    (c) =>
+      unscoped(c) &&
+      c.json({
+        peer_id: s.identity.peerId,
+        fingerprint: formatFingerprint(s.identity.peerId),
+        storage: s.identityVault.kind,
+      }),
   );
 
   app.get("/api/v1/doctor", (c) => {
     admin(c);
     const daemons = s.registry.list();
+    const plaintext = plaintextSecrets(s.db, s.home, s.identityVault);
     return c.json({
       home: s.home,
       auth_mode: s.auth.mode,
       identity_storage: s.identityVault.kind,
-      secrets_encrypted: s.box.encrypted,
+      secrets_encrypted: s.box.encrypted && plaintext.length === 0,
+      plaintext_secrets: plaintext,
       daemons_without_isolation: daemons.filter((d) => d.child_isolation === "none").map((d) => d.daemon_id),
       warnings: [
+        ...(plaintext.length > 0
+          ? [
+              `Secrets stored in plaintext: ${plaintext.join(", ")}. Set VIEWPORT_CONSOLE_ENCRYPTION_KEY and restart to seal them.`,
+            ]
+          : []),
         ...(s.identityVault.kind === "file" && !s.box.encrypted
           ? [
               "The identity key is in identity.json without VIEWPORT_CONSOLE_ENCRYPTION_KEY: anything running as this OS user can read it.",

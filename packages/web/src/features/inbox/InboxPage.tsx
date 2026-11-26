@@ -179,15 +179,7 @@ export function InboxPage() {
       {/* Detail */}
       <section aria-label="Approval" className={cn("min-h-0 min-w-0 flex-1", !params.key && "hidden md:block")}>
         {params.key ? (
-          <InboxDetail
-            key={params.key}
-            itemKey={params.key}
-            listed={selected}
-            order={order}
-            daemon={selected?.source.kind === "daemon" ? daemonById.get(selected.source.id) : undefined}
-            skewMs={selected ? skewOf(selected) : 0}
-            onOpen={open}
-          />
+          <InboxDetail key={params.key} itemKey={params.key} listed={selected} order={order} onOpen={open} />
         ) : (
           <Empty
             icon={<RiShieldCheckLine size={18} />}
@@ -358,7 +350,11 @@ function Row({
           </span>
           {item.delivery?.state === "failed" && <Pill tone="danger">not delivered</Pill>}
           {item.delivery?.state === "sending" && <Pill tone="info">sending</Pill>}
-          {item.tenant && <span className="shrink-0 font-mono text-[11px] text-faint">{item.tenant}</span>}
+          {item.tenant && (
+            <span className="shrink-0 font-mono text-[11px] text-faint">
+              <Visible text={item.tenant} />
+            </span>
+          )}
           {recent && item.decision && (
             <span className="shrink-0 text-[11px] text-faint">{relativeTime(item.decision.at)}</span>
           )}

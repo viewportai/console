@@ -6,6 +6,7 @@ import { ErrorState, Notice, PageHeader } from "../../components/kit";
 import { Visible } from "../../components/text";
 import { canControlDaemon, useApp } from "../../lib/app";
 import { daemonsQuery } from "../../lib/queries";
+import { visibleText } from "../../lib/visible";
 import { Button } from "../../ui/button";
 
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
@@ -126,7 +127,7 @@ export function NewSessionPage() {
             >
               {usable.map((d) => (
                 <option key={d.daemon_id} value={d.daemon_id}>
-                  {d.name ?? d.daemon_id}
+                  {visibleText(d.name ?? d.daemon_id)}
                 </option>
               ))}
             </select>
@@ -143,8 +144,8 @@ export function NewSessionPage() {
             >
               {(daemon?.runners ?? []).map((r) => (
                 <option key={r.name} value={r.name} disabled={!r.available}>
-                  {r.name}
-                  {r.available ? "" : ` (unavailable${r.reason ? `: ${r.reason}` : ""})`}
+                  {visibleText(r.name)}
+                  {r.available ? "" : ` (unavailable${r.reason ? `: ${visibleText(r.reason)}` : ""})`}
                 </option>
               ))}
             </select>

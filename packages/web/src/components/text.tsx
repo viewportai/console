@@ -33,10 +33,10 @@ export function Visible({ text, className, newlines, tabs }: { text: string; cla
 
 const LINE_LIMIT = 400;
 
-/** A HITL redaction placeholder (`[redacted]` or `[redacted sha256:<hex>]`): never shown as if it were the value. */
-export const REDACTED = /^\[redacted( sha256:[0-9a-f]{6,64})?\]$/;
+/** A HITL redaction placeholder (`[redacted]`, `[redacted sha256:<hex>]`, `[redacted hmac:<hex>]`): never shown as if it were the value. */
+export const REDACTED = /^\[redacted( [a-z0-9]+:[0-9a-f]{6,128})?\]$/;
 
-function Line({ line }: { line: JsonLine }) {
+function Line({ line, redacted }: { line: JsonLine; redacted: boolean }) {
   return (
     <>
       {line.map((tok, i) => {
@@ -48,7 +48,7 @@ function Line({ line }: { line: JsonLine }) {
               <Visible text={quote(tok.v)} />
             </span>
           );
-        if (tok.t === "s" && REDACTED.test(tok.v))
+        if (tok.t === "s" && redacted && REDACTED.test(tok.v))
           return (
             <span key={key} className="redacted" data-redacted title="Redacted by the gate before it reached Console">
               {tok.v}
@@ -79,8 +79,11 @@ export function JsonView({
   className,
   wrap = true,
   limit = LINE_LIMIT,
+  redacted = false,
 }: {
   value: unknown;
+  /** The source says it redacted these values: only then does a placeholder render as redacted. */
+  redacted?: boolean;
   className?: string;
   wrap?: boolean;
   limit?: number;
@@ -94,7 +97,7 @@ export function JsonView({
         {shown.map((line, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
           <div key={i}>
-            <Line line={line} />
+            <Line line={line} redacted={redacted} />
           </div>
         ))}
       </pre>

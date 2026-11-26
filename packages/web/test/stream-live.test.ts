@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { ConsoleClient, type DaemonView, type InboxItem, type SessionView } from "@viewportai/console/client";
 import { describe, expect, it, vi } from "vitest";
-import { SessionStream } from "../src/features/sessions/stream";
+import { insertSorted, SessionStream } from "../src/features/sessions/stream";
 import { applyLiveMessage } from "../src/lib/live";
 import { qk } from "../src/lib/queries";
 import { item } from "./fixtures";
@@ -98,6 +98,52 @@ describe("a session's events in the browser (DESIGN 5.2)", () => {
     const stream = new SessionStream(client, "vpd_a", "ses_1");
     await stream.start();
     expect((stream.error as Error).message).toBe("offline");
+  });
+});
+
+describe("ordered without re-sorting (review M4)", () => {
+  it("appends in order and inserts a late event in place", () => {
+    const list = [ev(1), ev(2), ev(5)] as never[];
+    expect(insertSorted(list, ev(6) as never)).toBe(true);
+    expect(insertSorted(list, ev(3) as never)).toBe(false);
+    expect((list as { seq: number }[]).map((r) => r.seq)).toEqual([1, 2, 3, 5, 6]);
+    expect(insertSorted([], ev(1) as never)).toBe(true);
+  });
+
+  it("counts a rewind when a hole fill lands output below what the terminal wrote", async () => {
+    const { client } = eventsClient(2);
+    const stream = new SessionStream(client, "vpd_a", "ses_1");
+    await stream.start();
+    const first = stream.records;
+    expect(stream.records).toBe(first); // the same snapshot until something changes
+    expect(stream.outputRewinds).toBe(0);
+    stream.add(ev(5) as never);
+    expect(stream.outputRewinds).toBe(0);
+    stream.add(ev(4) as never);
+    expect(stream.outputRewinds).toBe(1);
+    expect(stream.outputs.map((r) => r.seq)).toEqual([1, 2, 4, 5]);
+    stream.close();
+  });
+
+  it("bounds each fill to its gap and loops until no gap is left", async () => {
+    const { client, calls } = eventsClient(30);
+    const stream = new SessionStream(client, "vpd_a", "ses_1");
+    stream.loading = false;
+    for (const s of [1, 2, 10, 30]) stream.add(ev(s) as never);
+    await stream.fillHoles();
+    expect(stream.presence.holes()).toEqual([]);
+    expect(stream.records).toHaveLength(30);
+    // Gaps 3..9 and 11..29: each read starts at its gap and stops at its end.
+    expect(calls.slice(0, 2)).toEqual([2, 10]);
+  });
+
+  it("stops when the daemon no longer has a gap's events", async () => {
+    const { client } = eventsClient(5, { first: 4 });
+    const stream = new SessionStream(client, "vpd_a", "ses_1");
+    stream.loading = false;
+    stream.add(ev(6) as never);
+    await stream.fillHoles();
+    expect(stream.presence.holes()).toEqual([[1, 3]]);
   });
 });
 

@@ -270,7 +270,11 @@ export function DaemonDetailPage() {
           <>
             <ConnectionLabel daemon={d} />
             <Pill tone="muted">{d.role}</Pill>
-            {d.version && <span className="font-mono text-[12.5px]">daemon {d.version}</span>}
+            {d.version && (
+              <span className="font-mono text-[12.5px]">
+                daemon <Visible text={d.version} />
+              </span>
+            )}
           </>
         }
         actions={
@@ -399,7 +403,9 @@ export function DaemonDetailPage() {
                 <tbody>
                   {d.runners.map((r) => (
                     <tr key={r.name}>
-                      <td className="font-mono text-[12.5px]">{r.name}</td>
+                      <td className="font-mono text-[12.5px]">
+                        <Visible text={r.name} />
+                      </td>
                       <td>
                         {r.available ? (
                           <span className="text-success-ink">available</span>

@@ -19,9 +19,9 @@ export function readCaptured(path: string): { params: URLSearchParams; raw: stri
   return { params: captured.params, raw: captured.raw };
 }
 
-/** Forget it once used (a finished sign-in or pairing must not replay). */
-export function clearCaptured(): void {
-  captured = undefined;
+/** Forget the fragment captured for `path` once used (a finished sign-in or pairing must not replay). */
+export function clearCaptured(path: string): void {
+  if (captured?.path === path) captured = undefined;
 }
 
 /** Test hook. */
