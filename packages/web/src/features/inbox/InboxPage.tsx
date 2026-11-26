@@ -12,7 +12,7 @@ import { daemonsQuery, type InboxMeta, inboxQuery, qk } from "../../lib/queries"
 import { formatCountdown, relativeTime, remainingMs, urgency } from "../../lib/time";
 import { cn } from "../../ui/cn";
 import { InboxDetail } from "./InboxDetail";
-import { flatOrder, groupInbox, type InboxGroup, step } from "./model";
+import { filterInbox, flatOrder, groupInbox, type InboxGroup, step } from "./model";
 
 /**
  * The inbox (DESIGN 6.4): make the right decision fast and safely. Grouped by source, sorted by expiry, countdowns
@@ -38,13 +38,7 @@ export function InboxPage() {
   const listRef = useRef<HTMLDivElement>(null);
 
   const visible = useMemo(
-    () =>
-      (inbox.data ?? []).filter(
-        (i) =>
-          (tenant === undefined || i.tenant === tenant) &&
-          (search.source === undefined || i.source.id === search.source) &&
-          (view === "pending" ? i.status === "pending" : i.status !== "pending"),
-      ),
+    () => filterInbox(inbox.data ?? [], { tenant, source: search.source, view }),
     [inbox.data, tenant, search.source, view],
   );
   const counts = useMemo(() => {

@@ -119,6 +119,9 @@
   .dot[data-tone="info"] {
     @apply bg-info;
   }
+  .dot[data-tone="ink"] {
+    @apply bg-ink;
+  }
   .dot[data-tone="off"] {
     @apply bg-transparent shadow-[inset_0_0_0_1px_hsl(var(--muted))];
   }
@@ -147,6 +150,9 @@
   .json .n,
   .json .b {
     color: var(--code-lit);
+  }
+  .json .redacted {
+    @apply rounded-[2px] border border-dashed border-border-strong bg-surface-2 px-1 text-muted;
   }
   .json .p {
     color: var(--code-dim);

@@ -33,6 +33,9 @@ export function Visible({ text, className, newlines, tabs }: { text: string; cla
 
 const LINE_LIMIT = 400;
 
+/** A HITL redaction placeholder (`[redacted]` or `[redacted sha256:<hex>]`): never shown as if it were the value. */
+export const REDACTED = /^\[redacted( sha256:[0-9a-f]{6,64})?\]$/;
+
 function Line({ line }: { line: JsonLine }) {
   return (
     <>
@@ -43,6 +46,12 @@ function Line({ line }: { line: JsonLine }) {
           return (
             <span key={key} className="k">
               <Visible text={quote(tok.v)} />
+            </span>
+          );
+        if (tok.t === "s" && REDACTED.test(tok.v))
+          return (
+            <span key={key} className="redacted" data-redacted title="Redacted by the gate before it reached Console">
+              {tok.v}
             </span>
           );
         if (tok.t === "s")

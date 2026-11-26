@@ -1214,7 +1214,7 @@ build items in the daemon, scheduled after direct pairing and the relay. Console
 | C2 | `parsePairLink(link)` and `fingerprint()` exported | Shipped |
 | C3 | `toTrajectory` from a browser-safe subpath | `trajectory/to-trajectory.ts`: a copy behind a `TrajectoryBuilder` interface, pinned by a test that compares it with the daemon's `toTrajectory` on the daemon's fixtures in Node; deleted when C3 lands |
 | C4 | Connection-state hooks and an abortable per-target pairing attempt | The same adapter derives states from socket events and `reject` codes, and aborts by closing the socket; replaced by the hooks when C4 lands |
-| D1 | `viewport-daemon pair --console <url>` | Paste the link (4.3), or set the daemon's `console_url` |
+| D1 | `viewport-daemon pair --console <url>` | Landed (daemon d0bc8a6) |
 
 ### 15.3 HITL (for the HITL lead)
 
@@ -1442,6 +1442,51 @@ reason.
 20. **Daemon connections:** at most 8 requests in flight per daemon (the daemon stops reading at 32); a request
     with no result in 30 s closes the channel, which reconnects; a channel opened by pairing reopens in session mode.
 
+21. **Future work: the daemon's pairing watch over the local socket** (wire 9, daemon 756d873: `pair.offer` with
+    `watch` and `confirm`, and `pair.pending`, `pair.confirm`, `pair.paired`). Console's local flow already learns
+    the role from the handshake and checks the key against `hello`, so it does not use them yet. They would let
+    Console show the daemon's own "Paired with <name> (<role>)" line and drive `--confirm` from the Console UI.
+
+22. **Client additions for the web UI** (`src/client`, tested in `test/client-web.test.ts`): `ConsoleClient.signIn(url,
+    token)` and `logout()` (the 3.5 exchange had no client call), `inbox.query()` returning counts and per-daemon
+    clock skew with the items, `inbox.bind(item)` for items that arrive over the live socket, `sources.approvals()`
+    for `hitl_store` sources, typed `daemons.preview`, `runs`, `tokens`, `users` and `verify` (types re-exported from
+    the server modules), and topic-aware routing in `live()` (a push reaches only subscriptions of its topic) with an
+    `onClose` callback so the UI reconnects.
+23. **xterm under `style-src 'self'`.** xterm 6 writes CSS into `<style>` elements it creates, and Chrome checks a
+    connected `<style>` against the CSP even while it is empty. `lib/csp-styles.ts` keeps style elements created by
+    the bundle detached and routes their text into constructable stylesheets (`adoptedStyleSheets`, CSSOM, allowed by
+    the CSP). Playwright asserts no violation on the terminal view. Links in terminal output are plain text (no link
+    provider is loaded), stricter than "links need a click".
+24. **Terminal input has two guards** (5.3): a gesture gate (keydown, paste, beforeinput, input and compositionend,
+    caught in the capture phase on the terminal's host so they run before xterm emits `onData`) and a reply filter
+    (DA, CPR, DSR, DECRQM, window reports, focus reports, OSC and DCS replies). Mouse reports (`onBinary`) are never
+    forwarded. The remote pty is resized only once a controller types, so a viewer's window never resizes it.
+25. **Agent text uses a small in-house renderer**, not a markdown library: paragraphs, lists, headings, code fences,
+    inline code and bold become React elements, so raw HTML cannot render by construction; link syntax stays text and
+    image syntax shows as `[image: ...]`.
+26. **Modals are native `<dialog>` and menus are Radix with `modal={false}`.** Radix's modal scroll lock writes a
+    `<style>` tag, which the CSP refuses.
+27. **Inbox keys:** `a` or `d` arms an answer and `Enter` sends it (a single key never answers); a click on Approve or
+    Deny answers directly. Approve-and-next is on by default, remembered per browser.
+28. **`--confirm` pairing:** the link says nothing about `--confirm`, so the admin turns on per-group checkboxes ("the
+    daemon was started with --confirm"), and Pair stays disabled until every group is checked. The browser cannot
+    see message 2, so "Waiting for the operator to confirm on the daemon" shows after 3 s of the pair request, with
+    the 120 s budget.
+29. **Pair links never enter the URL bar from Console:** "Paste link" hands the fragment to `/pair` in memory, and a
+    fragment arriving by `hashchange` (a link opened in a tab already on `/pair` or `/login`) is captured and
+    stripped like one present at load.
+30. **Receipts:** Export downloads the whole selected chain (a chain verifies only whole), not the filtered view.
+    Entry routes take `?chain=` because seqs restart per tenant chain.
+31. **Tenant switcher:** no endpoint lists tenants, so it offers a scoped principal's tenants, or for unscoped users
+    the tenants seen in the inbox and sessions plus free entry.
+32. **Web coverage** measures the UI's state logic (lib, models, session stream, terminal gate, text rendering):
+    lines 90%, branches 85%. Screens are covered end to end by Playwright against the built server.
+33. **Session default view** is also Terminal when a session wrote output and no structured events, whatever the
+    runner reports.
+34. **Redacted values** (HITL round 2: `[redacted sha256:<12 hex>]`) render as they arrive, in a dashed "redacted"
+    treatment, never styled as data; Edit says why it is not offered when the gate redacted anything.
+
 ## Build status
 
 - [x] Repository created (local, Apache-2.0, no remote), SECURITY.md from the shared template
@@ -1469,6 +1514,14 @@ reason.
   - [x] HTTP API (section 12 plus amendments), live gateway with backpressure, typed client, CLI, createTestConsole,
         vitest matchers
   - [x] At-least-once table (3.7) implemented and tested
-- [ ] Build, web UI slice (packages/web)
-- [ ] Build, examples and docs slice
+- [x] Build, web UI slice (packages/web): React 19, Vite, TanStack Router/Query/Virtual, Tailwind 3.4 with the
+      landing's `src/ui` (checked by `make ui-sync`), self-hosted Inter and JetBrains Mono, xterm 6; built into
+      `packages/console/dist/web`. Screens: sign-in, Inbox, Sessions, Session (Conversation, Terminal, Timeline,
+      Events), Start, Runs, Evals (embedded `@viewportai/evals-viewer`, `CaseTimeline` reused for sessions and runs),
+      Receipts, Daemons, Pair, Settings (sources, users, tokens, identity, doctor). 83 vitest tests (state logic
+      lines 96.8%, branches 87%), 15 Playwright tests against the built server with in-process daemons, strict CSP
+      with Trusted Types and no violation, 390 px without horizontal overflow; screenshots in `screenshots/`
+- [x] Build, examples and docs slice: seven keyless examples in `examples/ts` run by `make examples` (plus a check
+      that the server still serves the built web UI); 14 docs pages under `docs/`, code only through `<include>`,
+      checked by `make docs` (scripts/check-docs.mjs)
 - [ ] Adversarial review of the build

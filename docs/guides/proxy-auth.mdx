@@ -1,0 +1,65 @@
+---
+title: Proxy auth
+description: Reach Console remotely through Tailscale Serve, Cloudflare Access, or a proxy with a shared secret. Each must prove who the user is.
+---
+
+In proxy mode Console trusts an identity only when the proxy proves it. A header alone is spoofable whenever the
+network path is not what you think; Docker's userland proxy, for example, makes every client look like the
+bridge gateway. A request without a valid proof is 401. A proven identity that is not a Console user is 403,
+unless `auth.default_role` is set.
+
+Named tokens (`Authorization: Bearer vct_...`) work in every mode, for scripts.
+
+## Tailscale Serve
+
+```yaml
+# <home>/console.yaml
+auth: { mode: tailscale }
+users: { "dana@example.com": controller, "sam@example.com": admin }
+```
+
+Console asks the local `tailscaled` (LocalAPI `whois`, over `/var/run/tailscale/tailscaled.sock`, or
+`auth.tailscale.socket`) who owns the connecting address. Headers the client sends do not count.
+
+```bash
+tailscale serve --bg 7071
+```
+
+## Cloudflare Access
+
+```yaml
+auth:
+  mode: cloudflare-access
+  cloudflare_access: { team: acme, audience: "<application AUD tag>" }
+users: { "ops@acme.com": viewer }
+```
+
+Every request's `Cf-Access-Jwt-Assertion` is verified against `https://acme.cloudflareaccess.com`: signature
+(the team's JWKS), issuer, audience and expiry. The JWT's `email` is the identity.
+
+## A proxy with a shared secret
+
+```yaml
+auth:
+  mode: header
+  header:
+    identity_header: X-Forwarded-Email
+    trusted_proxies: [10.0.0.0/8]
+    secret_env: VIEWPORT_CONSOLE_PROXY_SECRET
+```
+
+The proxy sets `X-Viewport-Proxy-Secret` to the value of `VIEWPORT_CONSOLE_PROXY_SECRET` (16 characters or
+more; compared in constant time) and the identity header. The connection must also come from a `trusted_proxies`
+address. All three are required.
+
+## Roles and tenants
+
+| Role | May |
+|---|---|
+| `viewer` | Read daemons, sessions, inbox, evals, receipts, runs |
+| `controller` | Viewer, plus answer approvals and control sessions |
+| `admin` | Controller, plus pair and unpair daemons, sources, users and tokens |
+
+A daemon that paired Console as a `viewer` cannot be controlled through Console by anyone. Users and tokens can be
+scoped to tenants (`users: { "ops@acme.com": { role: controller, tenants: [acme] } }`). A scoped principal sees
+only its tenants' records; records without a tenant are visible only to unscoped principals.

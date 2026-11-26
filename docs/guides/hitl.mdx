@@ -1,0 +1,50 @@
+---
+title: Answer HITL approvals
+description: Route a Viewport HITL gate's approvals to Console's inbox with one environment variable.
+---
+
+A HITL gate sends Console each approval it needs a human for. Console answers with a review the gate verifies,
+and the gated tool runs with the approved args.
+
+## Register the gate
+
+```bash
+viewport-console sources add hitl --name refunds --reply-url http://127.0.0.1:3000/hitl/console
+#  VIEWPORT_HITL_CONSOLE_URL=http://hsrc_...:whsec_...@127.0.0.1:7071?k=whpk_...   (shown once)
+```
+
+`--reply-url` is where the gated app serves `gate.webhooks()`. It must end in the channel's name (`console` by
+default). The printed URL carries the source id, the delivery secret and Console's public review key.
+
+<include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#source</include>
+
+## Use the console channel
+
+<include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#gate</include>
+
+- The gate signs deliveries with the delivery secret (HMAC). Console verifies them.
+- Console signs reviews with an Ed25519 key that never leaves Console. The gate holds only the public key, so
+  something that reads the app's environment can deliver requests but cannot forge answers.
+- Reviews carry `by: console:<user>`. Every message has a checked `type`, and a replay is a duplicate.
+- Status flows both ways. Console asks the gate for each pending item's status every minute. When a review POST
+  never arrived, the gate's `sweep()` pulls it from Console.
+- The gate's `redact` hook, and its default masking of secret keys, decide what Console shows. A masked item
+  cannot be edited, because an edit replaces the whole args.
+
+## Answer and verify
+
+<include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#answer</include>
+
+<include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#verify</include>
+
+## Plain webhook channel
+
+Gates that use HITL's `webhook` channel work too: register with `--webhook` and configure the channel with the
+printed URL and secret. On that path one shared secret signs both directions, so Console's `by` is an assertion
+anyone holding the secret could make. Prefer the console channel.
+
+## HITL stores
+
+To see every approval, including ones never delivered to Console, register the gate's store read-only:
+`{ kind: "hitl_store", path }` for SQLite or `{ dsn }` for Postgres (needs the optional `pg` package). Listing is
+filtered by tenant in the store's own query. Answering still goes through a channel.

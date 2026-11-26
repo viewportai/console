@@ -7,8 +7,6 @@ import { useTenant } from "../../app/tenant";
 import {
   Empty,
   ErrorState,
-  KV,
-  KVList,
   PageHeader,
   Pill,
   SectionTitle,
@@ -215,10 +213,7 @@ export function RunDetailPage() {
               <Pill tone={RUN_TONE[run.data.status] ?? "muted"}>{run.data.status}</Pill>
               <span>{run.data.episodes} episodes</span>
               {run.data.tenant && <span className="font-mono text-[12.5px]">tenant {run.data.tenant}</span>}
-              <span>
-                active {formatDuration(attrs.active_ms ?? null) || "unknown"} of {formatDuration(elapsed) || "0 ms"}{" "}
-                elapsed
-              </span>
+              <span>{formatDuration(elapsed) || "0 ms"} from first to last event</span>
             </>
           )
         }
@@ -233,39 +228,51 @@ export function RunDetailPage() {
           <Skeleton className="h-40 w-full" />
         </div>
       ) : (
-        <div className="grid gap-6 bg-bg p-4 md:p-6 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="grid min-h-[calc(100dvh-52px-120px)] gap-6 bg-bg p-4 md:p-6 xl:grid-cols-[minmax(0,1fr)_300px]">
           <div className="min-w-0" data-testid="run-timeline">
             <CaseTimeline
               trajectory={run.data.trajectory as unknown as Trajectory}
               live={run.data.status === "running"}
             />
           </div>
-          <aside className="min-w-0 space-y-4">
+          <aside className="min-w-0 space-y-3">
             <SectionTitle>Episodes</SectionTitle>
             {episodes.length === 0 ? (
               <p className="text-sm text-muted">One episode, one process.</p>
             ) : (
               episodes.map((ep, i) => (
-                <KVList key={ep.id}>
-                  <KV label={`Episode ${i + 1}`}>
-                    <span className="font-mono text-[12px]">{ep.id}</span>
-                  </KV>
-                  <KV label="When">
-                    {formatTime(ep.started_at)}
-                    {ep.ended_at ? ` to ${formatTime(ep.ended_at)}` : ", still open"}
-                  </KV>
-                  {ep.active_ms !== undefined && <KV label="Active">{formatDuration(ep.active_ms)}</KV>}
-                  {(ep.segments ?? []).map((seg) => (
-                    <KV key={seg.id} label={seg.recovery_of ? "Recovery" : "Segment"}>
-                      <span className="block font-mono text-[12px]">{seg.id}</span>
-                      <span className="block text-xs text-muted">
-                        {seg.status}
-                        {seg.recovery_of ? ` · recovers ${seg.recovery_of}` : ""}
-                        {whereItRan(seg.attributes) ? ` · ${whereItRan(seg.attributes)}` : ""}
-                      </span>
-                    </KV>
-                  ))}
-                </KVList>
+                <div key={ep.id} className="rounded-md border border-border bg-surface" data-testid="episode">
+                  <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2">
+                    <span className="text-[13px] font-medium">Episode {i + 1}</span>
+                    <span className="font-mono text-[11.5px] text-muted">{ep.id}</span>
+                  </div>
+                  <div className="space-y-1 px-3.5 py-2.5 text-[12.5px]">
+                    <p>
+                      {formatTime(ep.started_at)}
+                      <span className="text-faint"> to </span>
+                      {ep.ended_at ? formatTime(ep.ended_at) : "still open"}
+                    </p>
+                    {ep.active_ms !== undefined && <p className="text-muted">active {formatDuration(ep.active_ms)}</p>}
+                  </div>
+                  <ul className="border-t border-border">
+                    {(ep.segments ?? []).map((seg) => (
+                      <li key={seg.id} className="border-t border-border px-3.5 py-2 first:border-t-0">
+                        <p className="flex items-center gap-2 text-[12px]">
+                          <span className={seg.recovery_of ? "font-medium text-warning-ink" : "text-muted"}>
+                            {seg.recovery_of ? "recovery" : "segment"}
+                          </span>
+                          <span className="min-w-0 truncate font-mono text-[11.5px]" title={seg.id}>
+                            {seg.id}
+                          </span>
+                        </p>
+                        <p className="mt-0.5 text-[11.5px] text-muted">
+                          {seg.status}
+                          {whereItRan(seg.attributes) ? ` · ${whereItRan(seg.attributes)}` : ""}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))
             )}
           </aside>

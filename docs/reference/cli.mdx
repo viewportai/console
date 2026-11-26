@@ -1,0 +1,56 @@
+---
+title: CLI
+description: viewport-console commands, flags and exit codes.
+---
+
+```bash
+viewport-console [command] [options]
+```
+
+With no command, `viewport-console` runs `serve`. Every other command talks to the running Console when one is
+running (it finds it through `<home>/server.json`). Otherwise it opens the home directly. The CLI authenticates with
+its own token in `<home>/cli-token` (0600), whose scopes are `read`, `control` and `admin`, never `approve`.
+
+| Command | Does |
+|---|---|
+| `serve` | Run in the foreground: bind, pair the local daemon, register default sources, print a sign-in link |
+| `up`, `down`, `logs` | Run as a background process; stop it; print `<home>/console.log` |
+| `open` | Print a new one-time sign-in link (local mode) |
+| `pair [<link>]` | Pair a daemon from a link; with no link, the daemon running as this user |
+| `daemons` | List paired daemons with connection state and fingerprint |
+| `daemons rm <daemon_id>` | Unpair: `peer.leave` when online, else print the revoke command for the daemon |
+| `sources` | List sources |
+| `sources add evals <dir>` | Register an Evals results directory |
+| `sources add receipts <path>` | Register a HITL receipts JSONL file |
+| `sources add hitl --name <n> [--reply-url <u>] [--webhook]` | Register a HITL gate; prints `VIEWPORT_HITL_CONSOLE_URL` once (or a webhook URL and secret with `--webhook`) |
+| `sources rm <source_id>` | Remove a source |
+| `tokens` | List named tokens |
+| `tokens add <name> --scopes read,control [--tenants a,b]` | Create a token; prints it once |
+| `tokens rm <name>` | Revoke a token |
+| `receipts` | Verify Console's own receipt chain |
+| `receipts anchor` | Print the chain head to keep outside Console |
+| `identity` | Print Console's peer id and where its key is stored |
+| `doctor` | Report the home, auth mode, key storage, sealed secrets and isolation warnings |
+
+`identity rotate` is manual in v1. Rotating means pairing every daemon again, so the CLI explains this instead of
+rotating.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--home <dir>` | Console's home. Default `VIEWPORT_CONSOLE_HOME`, else `~/.viewport/console` |
+| `--host <h>`, `--port <p>` | Bind address for `serve` (default `127.0.0.1:7071`) |
+| `--no-open` | Do not open the browser |
+| `--no-pair` | Do not pair the local daemon on start |
+| `--no-sources` | Do not register `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` |
+| `--json` | Machine-readable output |
+| `--name`, `--reply-url`, `--webhook`, `--scopes`, `--tenants` | Arguments of `sources add` and `tokens add` |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | OK |
+| 1 | An error from Console (the message names its `console.*` code), or a receipt chain that does not verify |
+| 2 | Usage: an unknown command or flag, missing arguments |

@@ -1,0 +1,32 @@
+---
+title: Pair through a relay
+description: Reach a daemon on another machine through Viewport Relay. The relay routes ciphertext only.
+---
+
+The daemon registers its hub on a relay. Console connects to the hub, and the two run the same encrypted channel
+they would run over Direct. The relay sees hub ids, sizes and timing, never the session protocol.
+
+On the daemon's machine:
+
+```bash
+viewport-daemon up --relay wss://relay.example.com --relay-token-file ~/.viewport/daemon/relay-token
+viewport-daemon pair --relay wss://relay.example.com --console https://console.example.com
+#  prints a link; open it where Console is signed in, or paste it into `viewport-console pair "<link>"`
+```
+
+The same flow in one process: an in-process relay, a daemon registered on it, and Console redeeming the link.
+
+<include lang="ts" meta='title="examples/ts/pair-through-relay/main.ts"'>../../examples/ts/pair-through-relay/main.ts#daemon</include>
+
+<include lang="ts" meta='title="examples/ts/pair-through-relay/main.ts"'>../../examples/ts/pair-through-relay/main.ts#confirm</include>
+
+<include lang="ts" meta='title="examples/ts/pair-through-relay/main.ts"'>../../examples/ts/pair-through-relay/main.ts#pair</include>
+
+## Relay tokens
+
+- A daemon presents its own relay token to register its hub.
+- Viewers reach the hub with a viewer token. It goes into the link as `t` only when the daemon is given one
+  (`--relay-viewer-token-file`) or shares its token (`--relay-shared-token`). Console stores `t` sealed and uses it
+  only for the relay.
+- On an open relay (loopback, as in the example) the link has no `t` and Console stores no relay secret.
+- A relay token grants use of the relay, never access to the daemon: the daemon still checks Console's key.

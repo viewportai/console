@@ -28,3 +28,23 @@ export function clearCaptured(): void {
 export function setCaptured(path: string, raw: string): void {
   captured = { path, params: new URLSearchParams(raw), raw };
 }
+
+const listeners = new Set<(path: string) => void>();
+
+/** Call `fn` when a fragment arrives after load (a link opened in a tab already on `/pair` changes only the hash). */
+export function onFragment(fn: (path: string) => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+/** Capture and strip fragments that arrive by `hashchange`, then tell the screens. */
+export function installFragmentListener(win: Window = window): () => void {
+  const handler = () => {
+    if (!win.location.hash || win.location.hash === "#") return;
+    captureFragment(win.location, win.history);
+    const path = win.location.pathname;
+    for (const fn of listeners) fn(path);
+  };
+  win.addEventListener("hashchange", handler);
+  return () => win.removeEventListener("hashchange", handler);
+}

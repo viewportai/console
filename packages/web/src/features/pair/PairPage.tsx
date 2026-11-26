@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ErrorState, Fingerprint, KV, KVList, Notice, PageHeader } from "../../components/kit";
 import { Visible } from "../../components/text";
 import { describeError, useApp } from "../../lib/app";
-import { clearCaptured, readCaptured } from "../../lib/fragment";
+import { clearCaptured, onFragment, readCaptured } from "../../lib/fragment";
 import { qk } from "../../lib/queries";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
@@ -83,6 +83,17 @@ export function PairPage() {
     const captured = readCaptured("/pair");
     if (captured && perms.admin) void preview(captured.raw);
   }, []);
+
+  // A pair link opened in a tab already on /pair arrives as a hash change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: preview is stable enough for an event handler
+  useEffect(
+    () =>
+      onFragment((path) => {
+        const captured = path === "/pair" ? readCaptured("/pair") : undefined;
+        if (captured && perms.admin) void preview(captured.raw);
+      }),
+    [perms.admin],
+  );
 
   const pair = async (p: PairingPreview) => {
     if (!link) return;

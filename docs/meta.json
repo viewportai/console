@@ -1,0 +1,19 @@
+{
+  "title": "Console",
+  "pages": [
+    "index",
+    "quickstart",
+    "concepts/architecture",
+    "concepts/pairing",
+    "concepts/inbox",
+    "concepts/security",
+    "guides/relay",
+    "guides/hitl",
+    "guides/evals",
+    "guides/self-host-docker",
+    "guides/proxy-auth",
+    "reference/cli",
+    "reference/config",
+    "reference/http-api"
+  ]
+}

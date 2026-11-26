@@ -157,7 +157,9 @@ export default function Terminal({
     if (!t || !interactive) return;
     t.options.disableStdin = false;
     const gate = new OperatorInputGate();
-    const textarea = t.textarea;
+    // Listen on the host in the capture phase: it runs before xterm's own listeners on its textarea, which
+    // emit onData synchronously inside the same event.
+    const textarea = host.current;
     const mark = () => gate.gesture();
     const events = ["keydown", "paste", "compositionend", "beforeinput", "input"] as const;
     for (const e of events) textarea?.addEventListener(e, mark, { capture: true });

@@ -387,7 +387,10 @@ export function InboxDetail({
                 )}
                 {item.can_edit && (
                   <Button variant="ghost" size="sm" onClick={() => setEditing(true)} disabled={!answerable}>
-                    <RiEditLine size={15} /> Edit <Kbd>e</Kbd>
+                    <RiEditLine size={15} /> Edit{" "}
+                    <span className="hidden sm:inline">
+                      <Kbd>e</Kbd>
+                    </span>
                   </Button>
                 )}
                 <Button

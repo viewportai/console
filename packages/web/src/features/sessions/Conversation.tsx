@@ -12,6 +12,7 @@ import {
   RiToolsLine,
   RiUser3Line,
 } from "@remixicon/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { SessionView } from "@viewportai/console/client";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -19,6 +20,7 @@ import { ErrorState, Pill, Skeleton, TruncatedChip } from "../../components/kit"
 import { isLiveSession } from "../../components/status";
 import { AgentText, JsonView, Visible } from "../../components/text";
 import { useApp } from "../../lib/app";
+import { inboxQuery } from "../../lib/queries";
 import { formatDuration, formatTime } from "../../lib/time";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
@@ -73,7 +75,7 @@ export function Conversation({
                 : "This runner may only write terminal output."}
             </li>
           ) : (
-            rows.map((row) => <Row key={row.key} row={row} daemonId={daemonId} sessionId={session.id} />)
+            rows.map((row) => <Row key={row.key} row={row} daemonId={daemonId} />)
           )}
           <div ref={end} />
         </ol>
@@ -103,7 +105,7 @@ function Step({
   testId?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const head = (
+  const main = (
     <>
       <span
         className={cn(
@@ -118,30 +120,37 @@ function Step({
         <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium">{title}</span>
         {detail && <span className="mt-0.5 block truncate font-mono text-[11.5px] text-muted">{detail}</span>}
       </span>
-      {right && <span className="flex shrink-0 items-center gap-2 text-xs text-muted">{right}</span>}
-      {expandable && (
-        <span className="shrink-0 text-faint">
-          {open ? <RiArrowDownSLine size={16} /> : <RiArrowRightSLine size={16} />}
-        </span>
-      )}
     </>
   );
+  // The right-hand slot sits outside the toggle button, so links in it stay real links.
+  const side = right && <span className="flex shrink-0 items-center gap-2 text-xs text-muted">{right}</span>;
   return (
     <li className="-mx-2.5 my-0.5" data-testid={testId}>
       {expandable ? (
-        <button
-          type="button"
+        <div
           className={cn(
-            "flex w-full items-center gap-3 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:bg-bg",
+            "flex items-center gap-3 rounded-md border border-transparent pr-2.5 transition-colors hover:bg-bg",
             open && "border-border bg-bg",
           )}
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
         >
-          {head}
-        </button>
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-2.5 text-left"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+          >
+            {main}
+            <span className="shrink-0 text-faint" aria-hidden="true">
+              {open ? <RiArrowDownSLine size={16} /> : <RiArrowRightSLine size={16} />}
+            </span>
+          </button>
+          {side}
+        </div>
       ) : (
-        <div className="flex items-center gap-3 px-2.5 py-2">{head}</div>
+        <div className="flex items-center gap-3 px-2.5 py-2">
+          {main}
+          {side}
+        </div>
       )}
       {expandable && open && <div className="ml-[52px] mr-2.5 mt-1 space-y-3 pb-2">{children}</div>}
     </li>
@@ -162,7 +171,7 @@ const summarize = (v: unknown, max = 160): string => {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 
-function Row({ row, daemonId, sessionId }: { row: ConversationRow; daemonId: string; sessionId: string }) {
+function Row({ row, daemonId }: { row: ConversationRow; daemonId: string }) {
   switch (row.kind) {
     case "message": {
       const cut = truncationFor(row.truncations, "content");
@@ -309,13 +318,7 @@ function Row({ row, daemonId, sessionId }: { row: ConversationRow; daemonId: str
             ) : (
               <>
                 <Pill tone="warn">waiting</Pill>
-                <Link
-                  to="/inbox"
-                  className="font-medium text-ink underline-offset-4 hover:underline"
-                  data-session={`${daemonId}/${sessionId}`}
-                >
-                  Open in Inbox
-                </Link>
+                <OpenInInbox daemonId={daemonId} approvalId={row.approval_id} />
               </>
             )
           }
@@ -462,5 +465,26 @@ function InputBar({ daemonId, sessionId, waiting }: { daemonId: string; sessionI
       </form>
       {error ? <ErrorState error={error} className="mx-auto mt-2 max-w-[920px]" /> : null}
     </div>
+  );
+}
+
+/** The inbox item for a waiting approval, found by approval id in the live inbox. */
+function OpenInInbox({ daemonId, approvalId }: { daemonId: string; approvalId: string }) {
+  const { client } = useApp();
+  const queries = useQueryClient();
+  const inbox = useQuery(inboxQuery(client, queries));
+  const item = inbox.data?.find((i) => i.approval_id === approvalId && i.source.id === daemonId);
+  return item ? (
+    <Link
+      to="/inbox/$key"
+      params={{ key: item.key }}
+      className="font-medium text-ink underline-offset-4 hover:underline"
+    >
+      Open in Inbox
+    </Link>
+  ) : (
+    <Link to="/inbox" className="font-medium text-ink underline-offset-4 hover:underline">
+      Inbox
+    </Link>
   );
 }

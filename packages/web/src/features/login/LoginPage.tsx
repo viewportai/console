@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { LogoMark } from "../../components/brand";
 import { CopyButton, ErrorState } from "../../components/kit";
 import { createClient } from "../../lib/app";
-import { clearCaptured, readCaptured } from "../../lib/fragment";
+import { clearCaptured, onFragment, readCaptured } from "../../lib/fragment";
 import { writeSessionToken } from "../../lib/session-token";
 import { Button } from "../../ui/button";
 
@@ -23,8 +23,7 @@ export function LoginPage() {
   const [pasted, setPasted] = useState("");
   const started = useRef(false);
 
-  const go = () =>
-    void navigate({ to: next && next.startsWith("/") && !next.startsWith("//") ? next : "/", replace: true });
+  const go = () => void navigate({ to: next?.startsWith("/") && !next.startsWith("//") ? next : "/", replace: true });
 
   const exchange = async (token: string) => {
     setState({ step: "exchanging" });
@@ -53,6 +52,16 @@ export function LoginPage() {
       .me()
       .then(go, () => setState({ step: "idle" }));
   }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: exchange is stable enough for an event handler
+  useEffect(
+    () =>
+      onFragment((path) => {
+        const token = path === "/login" ? readCaptured("/login")?.params.get("t") : undefined;
+        if (token) void exchange(token);
+      }),
+    [],
+  );
 
   const submitPasted = () => {
     const hash = pasted.trim().split("#")[1] ?? "";

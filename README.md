@@ -1,49 +1,62 @@
 # Viewport Console
 
-A local, self-hostable control plane for agents you run yourself: pair your daemons, watch their sessions live,
-answer every pending approval (daemon tool calls and Viewport HITL gates) from one inbox with a receipt for each
-answer, and browse eval runs and receipt chains. No account, no hosted service, no telemetry.
+A local, self-hostable control plane for agents you run yourself. Pair your daemons, watch their sessions live,
+and answer every pending approval from one inbox, for daemon tool calls and Viewport HITL gates alike. Each answer
+gets a receipt. Browse eval runs and receipt chains too. No account, no hosted service, no telemetry.
 
-Status: **In development**. Nothing is published yet. The quickstart below is the target shape from
-[DESIGN.md](./DESIGN.md); the server, store, auth, inbox, sources, HTTP API, client and CLI are being built now, the
-web UI and the network path to daemons (Noise over Direct and Relay) come next.
+Status: **In development**. Nothing is published to npm or a container registry yet: run it from source.
+[DESIGN.md](./DESIGN.md) is the design; the docs live in [docs/](./docs/index.mdx).
 
-## Run it
+## Run it from source
+
+Node 22.13 or newer (`.nvmrc` names the version we use), pnpm through corepack:
 
 ```bash
-npx @viewportai/console
-#  Viewport Console  http://127.0.0.1:7071  (opened in your browser)
-#  Paired this machine's daemon  mehr-mbp  vpd_k3x9 qm2a 7fpd hw4c n8ee tb5r zq  controller
-#  Showing ./.viewport/evals/runs and ./.viewport/receipts.jsonl
+git clone https://github.com/viewportai/console && cd console
+make setup && make build
+node packages/console/dist/cli/bin.js
+#  Viewport Console  http://127.0.0.1:7071
+#  Paired this machine's daemon  build-box  vpd_k3x9 qm2a 7fpd hw4c n8ee tb5r zq  controller
+#  Sign in: http://127.0.0.1:7071/login#t=...
+```
 
+It pairs the [Viewport Daemon](https://docs.getviewport.com/daemon) running as the same OS user, if there is one.
+It also registers `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist. `--no-pair` and
+`--no-sources` turn those off. Then:
+
+```bash
 viewport-daemon start claude-code "fix the failing test"
-#  Live in Sessions. When the agent asks to run a tool, it lands in the Inbox: a approves, d denies.
+#  Live in Sessions. When the agent asks to run a tool, it lands in the Inbox.
 ```
 
-## Embed it
+Once published this will be `npx @viewportai/console`.
 
-```ts
-import { createConsole } from "@viewportai/console";
+## Embed it, script it
 
-const app = await createConsole();                                     // ~/.viewport/console by default
-await app.sources.add({ kind: "evals", dir: ".viewport/evals/runs" });
-await app.listen();                                                    // 127.0.0.1:7071; or mount app.fetch
-```
+`createConsole()` is what the CLI runs; `connect()` from `@viewportai/console/client` is the typed client. Seven
+end-to-end examples in [examples/ts](./examples/ts) show both, with no API keys. `make examples` runs them:
 
-## Script it
-
-```ts
-import { connect } from "@viewportai/console/client";
-
-const vc = await connect();          // VIEWPORT_CONSOLE_URL + VIEWPORT_CONSOLE_TOKEN (a named, scoped token)
-for await (const item of vc.inbox.watch())
-  console.log(item.source.name, item.action.tool_name, item.expires_at);
-```
+| Example | Shows |
+|---|---|
+| `pair-local-daemon` | Pairing this machine's daemon, a session streamed through the live API |
+| `pair-through-relay` | Fingerprints in groups of 4, a pairing link redeemed over a relay |
+| `answer-daemon-approval` | An agent's tool call approved through `connect()`, the receipt chain verified |
+| `answer-hitl-approval` | A HITL gate routed to Console with one environment variable, both chains verified |
+| `browse-eval-run` | A failing case's invariants and world diff read from an Evals results directory |
+| `browse-durable-run` | A run of two episodes in two processes, read back stitched |
+| `verify-receipts` | One tampered byte found at the right entry |
 
 ## Security
 
-Console's security boundary is the OS account it runs as. Read [SECURITY.md](./SECURITY.md) and DESIGN.md section 11
-before exposing it beyond loopback.
+Console's security boundary is the OS account it runs as. Until the daemon enforces child isolation, agents running
+as the same user can read Console's key. Read [docs/concepts/security.mdx](./docs/concepts/security.mdx) before
+exposing Console beyond loopback, and [SECURITY.md](./SECURITY.md) to report a vulnerability.
+
+## Develop
+
+```bash
+make check   # lint, types, tests with coverage, build (publint, attw), examples, docs
+```
 
 ## License
 

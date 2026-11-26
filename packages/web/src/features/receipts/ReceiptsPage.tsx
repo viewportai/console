@@ -62,6 +62,9 @@ function useVerify(sourceId: string, tenant?: string) {
 
 /** "Verified 1,204 entries, head sha256:c0ff..." or "Broken at seq 731: ...", exactly what was checked (8.1, 8.2). */
 export function VerifyLine({ v, compact }: { v: VerifyView; compact?: boolean }) {
+  // `count` and `head` at the top level describe the first chain; the total spans every visible chain.
+  const total = v.chains.length > 0 ? v.chains.reduce((n, c) => n + c.count, 0) : v.count;
+  const head = v.chains.length > 1 ? null : v.head;
   if (!v.ok)
     return (
       <span className="inline-flex items-center gap-1.5 text-danger-ink" data-verify="broken">
@@ -79,12 +82,12 @@ export function VerifyLine({ v, compact }: { v: VerifyView; compact?: boolean })
     <span className="inline-flex min-w-0 items-center gap-1.5 text-success-ink" data-verify="ok">
       <RiCheckboxCircleLine size={15} className="shrink-0" />
       <span className="min-w-0 truncate">
-        Verified {v.count.toLocaleString("en-US")} {v.count === 1 ? "entry" : "entries"}
+        Verified {total.toLocaleString("en-US")} {total === 1 ? "entry" : "entries"}
         {!compact && v.chains.length > 1 && ` in ${v.chains.length} chains`}
-        {v.head && !compact && (
+        {head && !compact && (
           <>
             {" "}
-            · head <span className="font-mono text-[12px]">{v.head.digest.slice(0, 15)}…</span>
+            · head <span className="font-mono text-[12px]">{head.digest.slice(0, 15)}…</span>
           </>
         )}
         {v.anchor_checked && " · anchor checked"}

@@ -1,0 +1,39 @@
+---
+title: Viewport Console
+description: A local, self-hostable control plane for agents you run yourself. Pair daemons, watch sessions, answer approvals, browse eval runs and receipts.
+---
+
+Status: **In development**. Nothing is published to npm yet; run it from source.
+
+Console is one server process with a SQLite file in its home directory. It pairs with your
+[Viewport Daemons](https://docs.getviewport.com/daemon), shows their sessions live, and gathers every pending
+approval (daemon tool calls and Viewport HITL gates) into one inbox. Each answer is written to a hash-chained
+receipt log. It also serves Evals results directories and receipt chains read-only. No account, no hosted
+service, no telemetry.
+
+## Run it in 30 seconds
+
+From a checkout of `viewportai/console`, with Node 22.13 or newer:
+
+```bash
+make setup && make build
+node packages/console/dist/cli/bin.js
+#  Viewport Console  http://127.0.0.1:7071
+#  Sign in: http://127.0.0.1:7071/login#t=...
+```
+
+On first start Console pairs the daemon running as the same OS user, if one is running. It also registers
+`./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist. Turn either off with `--no-pair` or
+`--no-sources`.
+
+## Embed it
+
+`createConsole()` is what the CLI runs. Mount `app.fetch` in any Fetch-native host, or call `listen()`:
+
+<include lang="ts" meta='title="examples/ts/pair-local-daemon/main.ts"'>../examples/ts/pair-local-daemon/main.ts#pair</include>
+
+## Where to next
+
+- [Quickstart](./quickstart): pair a daemon, watch a session, answer an approval.
+- [Security](./concepts/security): read this before exposing Console beyond loopback.
+- [HTTP API](./reference/http-api) and [CLI](./reference/cli) reference.

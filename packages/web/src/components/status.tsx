@@ -4,9 +4,9 @@ import { StatusLabel, type Tone } from "./kit";
 
 /** Session statuses as the wire names them, with the dot tone and the words the UI uses. */
 export const SESSION_STATUS: Record<string, { tone: Tone; label: string; live?: boolean }> = {
-  starting: { tone: "info", label: "starting", live: true },
+  starting: { tone: "muted", label: "starting", live: true },
   running: { tone: "ok", label: "running", live: true },
-  waiting_input: { tone: "info", label: "waiting for input", live: true },
+  waiting_input: { tone: "ink", label: "waiting for input", live: true },
   waiting_approval: { tone: "warn", label: "waiting for approval", live: true },
   exited: { tone: "muted", label: "exited" },
   failed: { tone: "danger", label: "failed" },
@@ -47,7 +47,7 @@ export function connectionInfo(d: Pick<DaemonView, "connection" | "last_seen_at"
     case "online":
       return { tone: "ok", label: `online · ${c.path}` };
     case "connecting":
-      return { tone: "info", label: "connecting" };
+      return { tone: "muted", label: "connecting" };
     case "refused":
       // The claimed code is advisory and unauthenticated (DESIGN 4.6): always labeled unverified.
       return {

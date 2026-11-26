@@ -42,14 +42,15 @@ export default function SessionPage() {
 
   const session = detail.data?.session;
   const runner = daemon?.runners.find((r) => r.name === session?.runner);
+  const hasOutput = useMemo(() => records.some((r) => r.event.type === "output"), [records]);
+  const hasStructured = rows.some((r) => r.kind === "message" || r.kind === "tool" || r.kind === "approval");
+  // The runner's capabilities pick the default view (DESIGN 5.3); a session that wrote only output opens on Terminal.
   const defaultView: SessionViewName =
-    runner?.capabilities.structured_events === false ||
-    (runner?.capabilities.terminal && !runner.capabilities.structured_events)
+    runner?.capabilities.structured_events === false || (!stream.loading && hasOutput && !hasStructured)
       ? "terminal"
       : "conversation";
   const view = search.view ?? defaultView;
   const control = canControlDaemon(perms, daemon?.role) && daemon?.connection.status === "online";
-  const hasOutput = useMemo(() => records.some((r) => r.event.type === "output"), [records]);
 
   if (detail.error)
     return (

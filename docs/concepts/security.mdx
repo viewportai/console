@@ -1,0 +1,54 @@
+---
+title: Security
+description: Console's trust boundary is the OS account it runs as. What Console protects, what it cannot, and how to deploy it safely.
+---
+
+## The trust boundary is the OS user
+
+Anything running as the OS account Console runs as can read Console's home and act as Console. That includes its
+identity key, which daemons trust as a controller, and its tokens. If an agent runs as that same account with
+shell access, a prompt injection can make it connect to your daemons as Console and approve its own tool calls.
+Console cannot fix that from inside the same account. What it does:
+
+- The identity key goes to the OS keychain when one is available. Otherwise it is in `identity.json` (0600),
+  sealed when `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set.
+- The CLI's own token has no `approve` scope.
+- `viewport-console doctor` says which protections are active and warns for every daemon that reports no child
+  isolation.
+- Console refuses a home inside the current directory or the OS temp directory. Agents can write to both.
+
+**Today every daemon reports `child_isolation: "none"`:** the daemon's sandbox is not implemented yet. Agents on
+that machine running as the same user can read the daemon's home and Console's key. When the daemon enforces
+child isolation, its sandbox keeps children out of `~/.viewport`, including Console's home. Until then, run
+agents you do not trust as a separate OS user or in a container, or run Console on another machine.
+
+## Threats and mitigations
+
+| Threat | Mitigation |
+|---|---|
+| Script in Console's origin through agent output | The web UI renders untrusted text as text. Strict CSP (`default-src 'self'`, `script-src 'self'`, `frame-ancestors 'none'`, `require-trusted-types-for 'script'`). Results files are served as JSON with `nosniff`, never as HTML |
+| Approvals crafted to look benign | Full args are always reachable. Large actions are fetched in full and checked against their digest before they can be answered. Policy reasons are shown apart from agent text |
+| Stale or mismatched answers | The answer carries the digest of what was shown; Console and the source both check it. The outbox keeps one message id per answer |
+| Cookie leakage to other loopback ports, CSRF | No cookies in local mode: a bearer token in `localStorage`. `Origin` and `Sec-Fetch-Site` are checked. Bodies are JSON only. The live WebSocket needs a single-use ticket |
+| DNS rebinding | `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or the configured `public_url` |
+| Spoofed identity behind a proxy | Proof required: Tailscale whois, a Cloudflare Access JWT, or a proxy secret from a trusted address. 401 without it |
+| Forged or replayed HITL messages | Signatures over the raw body, a 5 minute window, message id dedupe for 24 hours, a per-source rate limit, a 1,000,000 byte cap. Reviews on the console channel are Ed25519-signed by a key the gated app never sees |
+| Leaked HITL approve links | `links` are dropped on ingest |
+| A malicious relay | It cannot read or forge messages. Its `reject` frames and close reasons are shown as unverified and never delete a pairing |
+| Phishing or SSRF through pair links | Admin-only pairing behind a confirmation with full fingerprints. Console never dials link-local or metadata addresses |
+| Path traversal through sources | Admin-only registration, realpath confinement, allowlisted names, no dotfiles |
+| Tampering with history | Hash chains verify on every read. Anchors kept outside Console catch a full rewrite |
+| Secrets in logs and receipts | Silent logs. Receipts hold digests, never args or input. Obvious secrets are redacted before events are cached; a `redact` hook and `cache.output: false` go further |
+
+## Fail closed
+
+When Console cannot deliver an answer before the approval expires, it records `answer_undelivered` and assumes
+nothing. The source's own timeout denies.
+
+## Deploy safely
+
+- Local mode binds loopback only; Console refuses anything else.
+- For remote access, put an identity-proving proxy in front ([proxy auth](../guides/proxy-auth)) and publish
+  the port on loopback: `127.0.0.1:7071:7071`.
+- Set `VIEWPORT_CONSOLE_ENCRYPTION_KEY` (32 random bytes, `openssl rand -hex 32`) wherever the home is backed up
+  or shared.

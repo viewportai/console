@@ -115,11 +115,20 @@ export function DaemonsPage() {
           the link it prints here.
         </Empty>
       ) : (
-        <ul className="divide-y divide-border" data-testid="daemons">
-          {daemons.data.map((d) => (
-            <DaemonRow key={d.daemon_id} d={d} running={running.get(d.daemon_id) ?? 0} />
-          ))}
-        </ul>
+        <>
+          <div className="hidden h-8 items-center gap-x-6 border-b border-border px-6 text-xs font-medium text-muted md:grid md:grid-cols-[minmax(180px,1.2fr)_110px_minmax(200px,1fr)_minmax(160px,1fr)_90px]">
+            <span>Daemon</span>
+            <span>Console's role</span>
+            <span>Connection</span>
+            <span>Runners</span>
+            <span className="text-right">Sessions</span>
+          </div>
+          <ul className="divide-y divide-border border-b border-border" data-testid="daemons">
+            {daemons.data.map((d) => (
+              <DaemonRow key={d.daemon_id} d={d} running={running.get(d.daemon_id) ?? 0} />
+            ))}
+          </ul>
+        </>
       )}
       <Dialog
         open={paste}

@@ -81,7 +81,10 @@ export function lifecycles(list: readonly Receipt[]): { groups: Lifecycle[]; oth
       entries: sorted,
       ...(tool ? { tool } : {}),
       ...(decided ? { outcome: resultOf(decided) } : {}),
-      last_at: sorted.reduce((m, e) => (e.at > m ? e.at : m), sorted[0]!.at),
+      last_at: sorted
+        .map((e) => e.at)
+        .sort()
+        .at(-1)!,
     };
   });
   groups.sort((a, b) => b.last_at.localeCompare(a.last_at));

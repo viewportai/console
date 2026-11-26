@@ -1,0 +1,41 @@
+---
+title: Quickstart
+description: Pair the daemon on this machine, stream a session, and answer its approval from the inbox.
+---
+
+Every step below is a runnable example in `examples/ts/`. `make examples` runs all of them with no API keys:
+scripted agents, real daemons and a real Console in one process.
+
+## 1. Start Console and pair this machine's daemon
+
+The CLI does this on start. The library call is `app.daemons.pairLocal()`. Console reads the daemon's owner
+token, which must be 0600 and owned by you, and opens its local Unix socket. It asks for a single-use offer, checks
+the offer's key against the daemon's `hello`, and redeems it over Direct. Console then holds a `controller`
+pairing, never the owner token.
+
+<include lang="ts" meta='title="examples/ts/pair-local-daemon/main.ts"'>../examples/ts/pair-local-daemon/main.ts#pair</include>
+
+## 2. Watch a session live
+
+Sessions stream through `/api/v1/live`, one WebSocket per tab or script, authenticated with a single-use ticket.
+
+<include lang="ts" meta='title="examples/ts/pair-local-daemon/main.ts"'>../examples/ts/pair-local-daemon/main.ts#stream</include>
+
+## 3. Answer an approval
+
+When the agent asks to run a tool, the approval lands in the inbox. A named token with the `approve` scope can
+answer from a script. Its answers are recorded as `console:token:<name>`.
+
+<include lang="ts" meta='title="examples/ts/answer-daemon-approval/main.ts"'>../examples/ts/answer-daemon-approval/main.ts#answer</include>
+
+Every answer adds entries to Console's receipt chain, and the chain verifies on read:
+
+<include lang="ts" meta='title="examples/ts/answer-daemon-approval/main.ts"'>../examples/ts/answer-daemon-approval/main.ts#verify</include>
+
+With a real daemon instead of the example's in-process one:
+
+```bash
+viewport-daemon up
+node packages/console/dist/cli/bin.js          # pairs the daemon above on start
+viewport-daemon start claude-code "fix the failing test"
+```

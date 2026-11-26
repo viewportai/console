@@ -1,0 +1,30 @@
+---
+title: Browse eval runs
+description: Register a Viewport Evals results directory and read its runs, cases, invariants and world diffs through Console.
+---
+
+Viewport Evals writes every run to a results directory (`.viewport/evals/runs` by default). The directory is the
+API: index files at each level, then the run, case and attempt files. Console serves a registered directory
+read-only under its auth, and the evals viewer reads it as static files.
+
+```bash
+viewport-console sources add evals .viewport/evals/runs
+```
+
+<include lang="ts" meta='title="examples/ts/browse-eval-run/main.ts"'>../../examples/ts/browse-eval-run/main.ts#register</include>
+
+<include lang="ts" meta='title="examples/ts/browse-eval-run/main.ts"'>../../examples/ts/browse-eval-run/main.ts#browse</include>
+
+## Serving rules
+
+`GET /api/v1/sources/:source_id/files/<path>`:
+
+- Only `*.json` (`application/json`) and `*.jsonl` (`application/x-ndjson`), with `X-Content-Type-Options: nosniff`,
+  never HTML.
+- No dotfiles, no `..`. Every path is resolved with `realpath` and refused outside the directory, so a symlink
+  cannot escape.
+- `Range` is supported, so the viewer can tail a running attempt's trajectory from the last byte it had.
+
+<include lang="ts" meta='title="examples/ts/browse-eval-run/main.ts"'>../../examples/ts/browse-eval-run/main.ts#safety</include>
+
+Tenant-scoped principals do not see eval sources until runs carry a tenant (Evals request E1).

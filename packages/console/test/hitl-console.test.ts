@@ -133,12 +133,12 @@ describe("one person counts once per approval (hitl 2dacaa5)", () => {
 });
 
 describe("HITL default secret redaction (hitl 0e7a817)", () => {
-  it("shows a masked secret as [redacted], unchanged by Console, and offers no edit", async () => {
+  it("shows a masked secret as [redacted sha256:...], unchanged by Console, and offers no edit", async () => {
     await using tc = await createTestConsole();
     const { refund } = await setup(tc);
     void refund({ amount: 3, token: "tok_123456" }).catch(() => {});
     const item = await until(() => tc.inbox.items()[0]);
     expect(item).toMatchObject({ redacted: true, can_edit: false });
-    expect((item.action.args as { token: string }).token).toBe("[redacted]");
+    expect((item.action.args as { token: string }).token).toMatch(/^\[redacted sha256:[0-9a-f]{12}\]$/);
   });
 });

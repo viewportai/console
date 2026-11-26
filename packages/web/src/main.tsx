@@ -6,12 +6,13 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { describeError } from "./lib/app";
-import { captureFragment } from "./lib/fragment";
+import { captureFragment, installFragmentListener } from "./lib/fragment";
 import { applyTheme, readThemePref } from "./lib/theme";
 import { makeRouter } from "./router";
 
 // Secrets in the fragment (`/login#t=`, `/pair#...`) leave the URL before anything else runs (DESIGN 4.2, 11 row 13).
 captureFragment();
+installFragmentListener();
 applyTheme(readThemePref());
 
 const queries = new QueryClient({

@@ -17,9 +17,19 @@ export default defineConfig({
     css: false,
     coverage: {
       provider: "v8",
-      include: ["src/**/*.{ts,tsx}"],
-      exclude: ["src/ui/**", "src/main.tsx"],
+      // Unit coverage measures the UI's state logic; screens are covered end to end (e2e/, Playwright).
+      include: [
+        "src/lib/**/*.{ts,tsx}",
+        "src/features/**/model.ts",
+        "src/features/sessions/stream.ts",
+        "src/features/sessions/terminal-input.ts",
+        "src/components/text.tsx",
+        "src/components/status.tsx",
+      ],
+      // Browser-only glue, exercised in Playwright: CSSOM style routing, blob downloads, media-query hooks.
+      exclude: ["src/lib/csp-styles.ts", "src/lib/download.ts", "src/lib/hooks.ts"],
       reporter: ["text-summary"],
+      thresholds: { lines: 90, statements: 90, functions: 85, branches: 85 },
     },
   },
 });

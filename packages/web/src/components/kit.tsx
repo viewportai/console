@@ -12,7 +12,7 @@ import { describeError } from "../lib/app";
 import { cn } from "../ui/cn";
 import { Visible } from "./text";
 
-export type Tone = "ok" | "warn" | "danger" | "info" | "muted" | "off";
+export type Tone = "ok" | "warn" | "danger" | "info" | "muted" | "off" | "ink";
 
 /** Dot plus text: the one status treatment (DESIGN 9.3). */
 export function StatusLabel({
@@ -36,7 +36,7 @@ export function StatusLabel({
 
 export function Pill({ tone, children, className }: { tone: Tone; children: ReactNode; className?: string }) {
   return (
-    <span className={cn("pill", className)} data-tone={tone === "off" ? "muted" : tone}>
+    <span className={cn("pill", className)} data-tone={tone === "off" || tone === "ink" ? "muted" : tone}>
       {children}
     </span>
   );
@@ -355,7 +355,6 @@ export function Segmented<T extends string>({
   className?: string;
 }) {
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a segmented control, not a form fieldset
     <div
       role="radiogroup"
       aria-label={label}

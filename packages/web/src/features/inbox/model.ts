@@ -111,3 +111,16 @@ export function answerBlock(
   if (!item.answerable) return { code: "not_answerable", text: "Console cannot answer this item right now." };
   return undefined;
 }
+
+/** What the list shows: one tenant (or all), one source (or all), pending or decided. */
+export function filterInbox<T extends InboxItem>(
+  items: readonly T[],
+  f: { tenant?: string | undefined; source?: string | undefined; view: "pending" | "recent" },
+): T[] {
+  return items.filter(
+    (i) =>
+      (f.tenant === undefined || i.tenant === f.tenant) &&
+      (f.source === undefined || i.source.id === f.source) &&
+      (f.view === "pending" ? i.status === "pending" : i.status !== "pending"),
+  );
+}

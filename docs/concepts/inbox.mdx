@@ -1,0 +1,42 @@
+---
+title: Inbox
+description: One item model for daemon tool calls and HITL gate approvals, answered through a durable outbox.
+---
+
+Every pending approval, from any daemon or HITL gate, is one inbox item. The decision (`status`) and the delivery
+of an answer (`delivery`) are separate fields, so a failed send never looks like a decision.
+
+| Field | Meaning |
+|---|---|
+| `key` | Opaque, URL-safe id of the item |
+| `source` | `{ kind: daemon \| hitl, id, name }` |
+| `action` | `{ tool_name, args, call_id? }`. Untrusted; Console renders it as text |
+| `digest` | What an answer binds to: the daemon's `action_digest` or the HITL action digest |
+| `reason` | `{ text, from: policy \| agent }`. Policy text and agent text are shown differently |
+| `redacted`, `can_edit` | The gate masked args; edits are offered only when nothing was masked |
+| `status` | `pending`, `approved`, `denied`, `expired`, `cancelled` |
+| `delivery` | `{ state: sending \| failed, error? }` while an answer is in flight or failed |
+| `answerable`, `blocked` | Why it cannot be answered now: `loading`, `digest_mismatch`, `no_reply_channel`, `action_changed`, `answered_by_you` |
+
+## Answering
+
+1. The client sends the item's `digest`. Console refuses an answer for a digest that is not the item's current
+   one, which catches a stale tab.
+2. Console appends an `approval_response` receipt, then writes the answer to the outbox. The outbox keeps the exact
+   bytes and one message id and is persisted before the first send.
+3. Retries reuse the same bytes and message id until the approval expires. The daemon returns the first result
+   for a repeated answer; a HITL gate dedupes by `webhook-id`.
+4. Results update the item: decided, accepted (a quorum still needs more answers), conflict (someone decided
+   first, shown with who), rejected (with the gate's code in plain words), or never delivered. Nothing is ever
+   assumed approved; the source's own timeout denies.
+
+<include lang="ts" meta='title="examples/ts/answer-daemon-approval/main.ts"'>../../examples/ts/answer-daemon-approval/main.ts#answer</include>
+
+## Large and many approvals
+
+- A daemon sends args over 16 KiB as `{}` with `args_truncated`. Console fetches the full action with
+  `approval.get`, checks it against the digest, and only then makes the item answerable.
+- A daemon's session summary lists at most 8 pending approvals. When it says more are open, Console collects the
+  rest from the session's events.
+- HITL counts one person once per approval. After you answer one approver's delivery, your other deliveries of the
+  same approval show `answered_by_you`; another person must answer them.

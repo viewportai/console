@@ -1,0 +1,58 @@
+---
+title: Architecture
+description: One Node process, one SQLite file, a channel to each paired daemon, and sources Console reads.
+---
+
+```
+ browser or script ── HTTP + one WebSocket (/api/v1/live) ──► Console server (Node >= 22.13)
+                                                               │ SQLite: <home>/console.db (WAL)
+                                                               │ identity: keychain, or identity.json (0600)
+        ┌──────────────────────────┬───────────────────────────┼─────────────────────────┐
+        ▼                          ▼                           ▼                         ▼
+  daemons (Noise, L3)        HITL gates                  Evals results dirs        receipt chains
+  Direct or Relay            signed deliveries in,       served as static          JSONL files or HITL
+                             signed reviews out          files, read-only          stores, read-only
+```
+
+The encrypted channel to a daemon ends in the Console server, not in the browser. A daemon is paired once per
+Console install. The inbox spans every daemon and gate, and history stays readable when a daemon goes offline.
+
+## Components
+
+| Component | Does |
+|---|---|
+| `DaemonHub` | One connection per paired daemon: reconnect with backoff, the session list kept live by `session.updated`, event streams subscribed while someone watches (60 s linger), a cache that tracks which seqs it holds and fills gaps |
+| `Inbox` | Merges daemon approvals and HITL deliveries into one item model; answers go through a durable outbox |
+| `Sources` | Evals results directories, receipt chains, trajectory stores, HITL gates and HITL stores |
+| `Auth` | Local sign-in, proxy identity proofs, named scoped tokens, roles and tenant scope |
+| Live gateway | The browser WebSocket: topics, per-socket backpressure |
+| API | Hono routes, Fetch-native: `app.fetch` mounts anywhere |
+
+## Daemons through one interface
+
+Console talks to daemons only through `DaemonTransport`: send a request, get its result, receive pushes, watch
+the connection state. Two implementations exist. One is the daemon's own client (Noise over Direct or Relay, plus
+the local socket for pairing). The other is `inProcessDaemon(supervisor)`, which tests and examples use. One
+contract suite (`describeDaemonTransport` in `@viewportai/console/testing/vitest`) runs against both.
+
+## Storage
+
+| Table | Holds | Kept |
+|---|---|---|
+| `daemons` | Pairings, relay tokens sealed | Until unpaired |
+| `sessions` | Latest `SessionInfo` per session, applied only when `last_seq` is not lower | 30 days after it ends |
+| `events` | Cached session events by `(daemon, session, seq)`, plus which seqs are held | With the session; output capped at 50 MB per session |
+| `inbox`, `outbox` | Items, answers, exact bytes sent | 90 days after resolution |
+| `receipts` | Console's hash chains, one per tenant | Never deleted by Console |
+
+Per-daemon quotas keep one bad daemon from crowding out others: 10,000 cached sessions, 200 pending inbox items,
+500 MB of cached events and a write-rate limit.
+
+## Runs from durable runtimes
+
+Agents on a durable runtime write their trajectories with core's `durableTrace` to a trajectory store. A
+`trajectories` source reads them back stitched across processes and episodes:
+
+<include lang="ts" meta='title="examples/ts/browse-durable-run/main.ts"'>../../examples/ts/browse-durable-run/main.ts#episode</include>
+
+<include lang="ts" meta='title="examples/ts/browse-durable-run/main.ts"'>../../examples/ts/browse-durable-run/main.ts#browse</include>

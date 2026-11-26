@@ -9,6 +9,7 @@ import {
   RiLogoutBoxRLine,
   RiMoonLine,
   RiMoreLine,
+  RiNotification3Line,
   RiPlayList2Line,
   RiReceiptLine,
   RiServerLine,
@@ -26,7 +27,7 @@ import { connectionInfo } from "../components/status";
 import { Visible } from "../components/text";
 import { useApp } from "../lib/app";
 import { useLiveStatus } from "../lib/live";
-import { setFavicon, titleFor } from "../lib/notify";
+import { type NotifyState, notifyState, setFavicon, setNotify, titleFor } from "../lib/notify";
 import { daemonsQuery, inboxQuery, sessionsQuery } from "../lib/queries";
 import { type ThemePref, useTheme } from "../lib/theme";
 import { cn } from "../ui/cn";
@@ -104,7 +105,7 @@ export function Shell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar pending={pending} />
+        <TopBar pending={pending} section={section} />
         <main id="main" className="min-w-0 flex-1 bg-surface pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
           <Suspense fallback={null}>
             <Outlet />
@@ -183,8 +184,9 @@ function DaemonMiniList({ daemons }: { daemons: DaemonView[] | undefined }) {
   );
 }
 
-function TopBar({ pending }: { pending: number }) {
+function TopBar({ pending, section }: { pending: number; section: string | undefined }) {
   const status = useLiveStatus();
+  const tenant = useTenant();
   return (
     <header className="sticky top-0 z-20 flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border bg-bg/85 px-4 backdrop-blur md:px-5">
       <div className="flex min-w-0 items-center gap-2.5 md:hidden">
@@ -196,7 +198,20 @@ function TopBar({ pending }: { pending: number }) {
           </Link>
         )}
       </div>
-      <div className="hidden min-w-0 md:block" />
+      <div className="hidden min-w-0 items-center gap-2 text-[13px] md:flex">
+        <span className="text-muted">Console</span>
+        {section && (
+          <>
+            <span className="text-faint">/</span>
+            <span className="font-medium">{section}</span>
+          </>
+        )}
+        {tenant && (
+          <span className="ml-2 rounded-[3px] border border-border bg-surface px-1.5 py-px font-mono text-[11.5px] text-muted">
+            tenant <Visible text={tenant} />
+          </span>
+        )}
+      </div>
       <div className="flex items-center gap-2">
         <LiveIndicator status={status} />
         <TenantSwitcher />
@@ -377,6 +392,7 @@ function UserMenu({ by, role }: { by: string; role: string }) {
             Signed in as <span className="font-mono text-ink">{by}</span>
             {me.tenants && <div className="mt-0.5">Tenants: {me.tenants.join(", ")}</div>}
           </div>
+          <NotifyItem />
           {me.auth_mode === "local" && (
             <Menu.Item
               onSelect={() => void signOut()}
@@ -388,6 +404,29 @@ function UserMenu({ by, role }: { by: string; role: string }) {
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
+  );
+}
+
+/** Browser notifications for new approvals while the tab is hidden: opt-in (DESIGN 6.4). */
+function NotifyItem() {
+  const [state, setState] = useState<NotifyState>(notifyState);
+  if (state === "unsupported") return null;
+  return (
+    <Menu.Item
+      onSelect={(e) => {
+        e.preventDefault();
+        if (state !== "denied") void setNotify(state !== "on").then(setState);
+      }}
+      className="flex h-8 cursor-default items-center gap-2 rounded-[3px] px-2 text-[13px] outline-none data-[highlighted]:bg-surface-2"
+      data-notify={state}
+    >
+      <RiNotification3Line size={14} />
+      {state === "on"
+        ? "Notifications on"
+        : state === "denied"
+          ? "Notifications blocked by the browser"
+          : "Notify me of approvals"}
+    </Menu.Item>
   );
 }
 
