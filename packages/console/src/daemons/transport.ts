@@ -103,6 +103,8 @@ export interface DaemonTarget {
   relayToken?: string;
   /** Try this one first (the last that worked). */
   prefer?: "direct" | "relay";
+  /** Dial exactly these targets, not the stored record's (verifying a re-pair before it replaces the record). */
+  probe?: true;
 }
 
 /** The daemon's handshake message 2 (wire 4.2): authenticated by the handshake itself. */

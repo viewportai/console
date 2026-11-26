@@ -121,9 +121,16 @@ export class Pairing {
       await channel.transport.request({ type: "hello", protocols: ["viewport.daemon/v1"] });
     } catch (error) {
       await channel.transport.close().catch(() => {});
-      if (claimedCode(error) || existed) {
+      if (claimedCode(error)) {
         await forgetNew();
         throw this.#failure(error);
+      }
+      // Ambiguous re-pair (re-review L-A): the offer may be burned with the new role committed. Dial the link's
+      // targets in session mode; only a daemon that answers there replaces the old record, which otherwise stays.
+      if (existed) {
+        const adopted = await this.#verifyNewTargets(link, daemonId, fields);
+        if (!adopted) throw this.#failure(error);
+        return this.#result(this.o.registry.get(daemonId)!, daemonId);
       }
       // Ambiguous: the offer may be burned with Console stored. One session-mode connect decides (DESIGN 4.2).
       if (!(await this.#verifyByConnect(daemonId))) {
@@ -138,6 +145,49 @@ export class Pairing {
     this.o.registry.removePending(daemonId);
     await this.o.hub.adopt(daemonId, channel.transport);
     return this.#result(this.o.registry.get(daemonId)!, daemonId);
+  }
+
+  async #verifyNewTargets(
+    link: PairLink,
+    daemonId: string,
+    fields: Parameters<DaemonRegistry["upsert"]>[0],
+  ): Promise<boolean> {
+    // The probe dials the link's targets: only ones the SSRF guard allows (second re-review M4).
+    const allowed = async (url: string | undefined) =>
+      url !== undefined &&
+      (await assertDialable(url, this.o.lookup).then(
+        () => true,
+        () => false,
+      ));
+    const direct = (await allowed(link.directUrl)) ? link.directUrl : undefined;
+    const relay = (await allowed(link.relayUrl)) ? link.relayUrl : undefined;
+    if (!direct && !relay) return false;
+    const probe = this.o.hub.network.connect(
+      {
+        daemonId,
+        publicKeyB64: link.daemonPublicKeyB64,
+        ...(direct ? { directUrl: direct } : {}),
+        ...(relay ? { relayUrl: relay, ...(link.relayToken ? { relayToken: link.relayToken } : {}) } : {}),
+        probe: true,
+      },
+      this.o.identity,
+    );
+    try {
+      await probe.open();
+      const hello = await probe.request({ type: "hello", protocols: ["viewport.daemon/v1"] });
+      await this.o.registry.upsert({
+        ...fields,
+        role: hello.role === "viewer" || hello.role === "controller" ? hello.role : fields.role,
+      });
+      this.o.registry.update(daemonId, {
+        last_target: probe.state.status === "online" && probe.state.path !== "local" ? probe.state.path : null,
+      });
+      await this.o.hub.adopt(daemonId, probe);
+      return true;
+    } catch {
+      await probe.close().catch(() => {});
+      return false;
+    }
   }
 
   async #verifyByConnect(daemonId: string): Promise<boolean> {

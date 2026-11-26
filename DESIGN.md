@@ -1038,7 +1038,7 @@ and make the safe deployment easy. Row 1 is therefore first.
 | 15 | **SSRF through link targets** | 4.2 guard: no link-local or metadata addresses, admin-initiated only, errors reduced, unpaired targets never retried |
 | 16 | **Privilege confusion between users** | Effective permission = min(Console role, peer role); enforced per request, per subscription and per answer; token scopes |
 | 17 | **Tampering with history** | Hash chain verified on every read; external anchors (8.1); claims in the UI match what was actually checked |
-| 18 | **Secrets in logs, receipts and cache** | Silent logs by default; never args, input or tokens at info level; receipts store digests only; `redact` hook and `cache.output: false` for the event cache |
+| 18 | **Secrets in logs, receipts and cache** | Silent logs by default; never args, input or tokens at info level; receipts store digests only; `redact` hook and `cache.output: false` for the event cache. The redactor covers every daemon payload Console stores or returns: events on every read path, and `SessionInfo` pending approval args (as their `approval_requested` event), attributes and errors, so inbox items, trajectories and live updates match the events (amendment 36) |
 | 19 | **Path traversal through sources** | Only admins register paths; `realpath` confinement, allowlisted names, no dotfiles, no symlink escape (7.2, 8.2) |
 | 20 | **Resource exhaustion** | Bounded queues (5.2), per-daemon quotas, small wire pages, request body limits, rate limits on login and hooks |
 
@@ -1497,13 +1497,21 @@ reason.
       is therefore approve-equivalent (11 row 1 no longer claims it as a protection).
     - H1: tenant-scoped principals cannot administer Console (users, tokens, sources, doctor, identity, pairing).
     - H2: a failed re-pair never deletes or replaces an existing pairing.
-    - H3: every daemon event passes the redactor on every read path, cached or read through.
+    - H3: every daemon event passes the redactor on every read path, cached or read through. `SessionInfo` too
+      (re-review M-A): each pending approval's args go through the same redactor as its `approval_requested`
+      event before Console stores them, so `/sessions`, live `session.updated`, trajectories and daemon inbox items
+      never show a value the events redact; attributes and the error message take the built-in redaction. Approvers
+      see the same redacted args (an item is `redacted: true`, without Edit); the digest stays the daemon's
+      `action_digest` over the real action, so binding is unchanged. Showing an approver an unredacted value is the
+      `redact` hook's policy, not a viewer leak.
     - M1: every route needs `read` except `/me` and `/logout`; tickets too.
     - M2: `DELETE /users/:id`, `POST /auth/revoke-sessions`, a 30-day absolute session lifetime, `console.yaml`
       users pruned on start, live sockets re-check their principal every 30 s and on every credential change.
     - M3: a priority lane (4) per daemon for answers and control beside the 8 for reads; one HTTP request pulls at
       most 20 daemon pages; at most 4 concurrent daemon reads per principal (429 `console.rate_limited`).
-    - M4: control request ids recorded pending before sending (3.7).
+    - M4: control request ids recorded pending before sending (3.7). Only a definite "nothing happened" (the
+      daemon's error answer, a request refused before sending) frees the id; any other failure after sending,
+      `console.internal` included, records it unknown (re-review L-C).
     - M5: the review key lives in the keychain when there is one, else sealed; HITL store DSNs are sealed and shown
       without credentials; plaintext secrets are re-sealed on start once a key is set; `secrets_encrypted` is true
       only when nothing is plaintext, and `doctor` lists what is.
@@ -1515,8 +1523,15 @@ reason.
       admin-only with fingerprints). Status pulls sign `GET approvals/<id>` in both protocols. HITL's allowed
       `answers` are kept and enforced. Delivered tenants follow the tenant regex (never `""`). Receipts page across
       chains with a per-chain cursor. `up` never writes a sign-in link to `console.log`. Sign-in attempts are
-      limited to 10 a minute per peer. `approval.get` is capped at 8 MiB and 512 chunks. Cloudflare Access tokens
+      limited to 10 failures a minute per peer; past it failures answer 429, but a valid link always signs in, so
+      a local process cannot lock the owner out (re-review L-D). `approval.get` is capped at 8 MiB and 512 chunks. Cloudflare Access tokens
       must be RS256 with `exp` and `email`. Docs warn against `default_role` in Tailscale mode.
+    - Re-review: a role is granted only by someone holding all its scopes (H-A; `console.yaml` is the operator's
+      own file and exempt). An ambiguous re-pair is verified in session mode against the link's targets and keeps
+      the old record unless that proves the new one (L-A). Only unscoped admins see source config (L-B). A live
+      proxy user with no user entry re-derives the default role on every re-check (L-E). SSRF also refuses
+      IPv4-compatible `::a.b.c.d` and 6to4 `2002::/16` forms by their embedded address, and all of local-use NAT64
+      `64:ff9b:1::/48` (L-F).
 
 ## Build status
 

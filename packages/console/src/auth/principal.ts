@@ -33,6 +33,11 @@ export interface Principal {
   localCli?: true;
 }
 
+/** The scopes a role carries. */
+export function roleScopes(role: ConsoleRole): readonly Scope[] {
+  return ROLE_SCOPES[role];
+}
+
 export function userPrincipal(id: string, role: ConsoleRole, tenants: readonly string[] | null): Principal {
   return { kind: "user", id, by: `console:${id}`, scopes: new Set(ROLE_SCOPES[role]), tenants };
 }

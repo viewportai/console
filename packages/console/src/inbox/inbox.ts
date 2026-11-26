@@ -356,17 +356,21 @@ export class Inbox {
       if (!result) return shown;
       for (const record of result.events) {
         const e = record.event;
-        if (e.type === "approval_requested")
+        if (e.type === "approval_requested") {
+          // Through the redactor as an action (second re-review M3b, M3c): `redacted` from a before and after
+          // comparison, and a dropped event keeps its approval with empty args instead of losing it.
+          const { action, reason, changed } = this.o.cache.redactAction(daemonId, session.id, e);
           requested.set(e.approval_id, {
             approval_id: e.approval_id,
-            action: e.action,
+            action,
             ...(e.args_truncated ? { args_truncated: true as const } : {}),
             action_digest: e.action_digest,
-            ...(e.reason !== undefined ? { reason: e.reason } : {}),
+            ...(reason !== undefined ? { reason } : {}),
             requested_at: record.at,
             expires_at: e.expires_at,
-          });
-        else if (e.type === "approval_resolved") resolved.add(e.approval_id);
+            ...(changed ? { redacted: true } : {}),
+          } as PendingApprovalInfo);
+        } else if (e.type === "approval_resolved") resolved.add(e.approval_id);
       }
       if (!result.more || result.events.length === 0) break;
       after = result.events.at(-1)!.seq;
@@ -396,13 +400,15 @@ export class Inbox {
       approval_id: pending.approval_id,
       action: { ...pending.action },
       digest: pending.action_digest,
-      redacted: false,
+      // Args arrive already through the redactor (re-review M-A); the digest is the daemon's over the real action.
+      redacted: (pending as { redacted?: boolean }).redacted === true,
       ...(pending.reason ? { reason: { text: pending.reason, from: "agent" as const } } : {}),
       tenant: session.tenant ?? null,
       session: { daemon_id: daemonId, session_id: session.id, ...(session.name ? { name: session.name } : {}) },
       requested_at: pending.requested_at,
       expires_at: pending.expires_at,
-      can_edit: runner?.capabilities.updated_input === true,
+      // Edits replace the whole args: never offered over redacted ones (as HITL H6).
+      can_edit: runner?.capabilities.updated_input === true && (pending as { redacted?: boolean }).redacted !== true,
       status: "pending",
       answerable: !truncated,
       ...(truncated
@@ -419,13 +425,25 @@ export class Inbox {
     const { item } = stored;
     const daemonId = item.source.id;
     try {
-      const action = await this.o.hub.approvalAction(daemonId, item.approval_id, item.digest);
+      const full = await this.o.hub.approvalAction(daemonId, item.approval_id, item.digest);
+      // Verified against the digest first, then redacted like everything else the daemon sends (re-review M-A).
+      const { action, changed } = this.o.cache.redactAction(daemonId, item.session?.session_id ?? "", {
+        approval_id: item.approval_id,
+        action: full,
+        action_digest: item.digest,
+        expires_at: item.expires_at,
+        ...(item.reason ? { reason: item.reason.text } : {}),
+      });
       const current = this.#load(item.key) ?? stored;
       current.item.action = {
         tool_name: action.tool_name,
         args: action.args,
         ...(action.call_id ? { call_id: action.call_id } : {}),
       };
+      if (changed) {
+        current.item.redacted = true;
+        current.item.can_edit = false;
+      }
       current.item.answerable = current.item.status === "pending";
       current.item.args_fetched = true;
       delete current.item.blocked;

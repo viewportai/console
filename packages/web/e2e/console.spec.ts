@@ -86,6 +86,82 @@ test("Enter on a focused Deny never approves, even with Approve armed", async ({
   await expect(page.getByTestId("inbox-detail")).not.toContainText("Approved by");
 });
 
+for (const [focusOn, key, expected, never] of [
+  ["Approve", "d", "Denied by", "Approved by"],
+  ["Deny", "a", "Approved by", "Denied by"],
+] as const) {
+  test(`with ${focusOn} focused, pressing ${key} then Enter never sends the other answer`, async ({ page }) => {
+    const file = `src/e2e-mirror-${key}-${Date.now()}.ts`;
+    await control(`/agent?file=${encodeURIComponent(file)}`);
+    await signIn(page, "/inbox");
+    await page.getByTestId("inbox-list").getByText(file).click();
+    await page.getByRole("button", { name: new RegExp(focusOn) }).focus();
+    await page.keyboard.press(key);
+    // Arming moves focus to the armed button: what is armed, focused and said all agree.
+    const armed = page.locator('[data-armed="true"]');
+    await expect(armed).toHaveAttribute("data-answer", key === "a" ? "approve" : "deny");
+    await expect(armed).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("inbox-list").getByText(file)).toHaveCount(0);
+    await page.goto("/inbox?view=recent");
+    await page.getByTestId("inbox-list").getByText(file).click();
+    await expect(page.getByTestId("inbox-detail")).toContainText(expected);
+    await expect(page.getByTestId("inbox-detail")).not.toContainText(never);
+  });
+}
+
+test("approve-and-next opens the next item with nothing armed or focused to answer", async ({ page }) => {
+  const stamp = Date.now();
+  const first = `src/e2e-next-a-${stamp}.ts`;
+  const second = `src/e2e-next-b-${stamp}.ts`;
+  await control(`/agent?file=${encodeURIComponent(first)}`);
+  await control(`/agent?file=${encodeURIComponent(second)}`);
+  await signIn(page, "/inbox");
+  await page.getByTestId("inbox-list").getByText(first).click();
+  await page.keyboard.press("a");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("inbox-list").getByText(first)).toHaveCount(0);
+  const detail = page.getByTestId("inbox-detail");
+  await expect(detail.getByTestId("args")).not.toContainText(first);
+  await expect(page.locator('[data-armed="true"]')).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement?.closest("[data-answer]") ?? null)).toBeNull();
+  // A stray Enter now sends nothing.
+  const key = await detail.getAttribute("data-item");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  await expect(detail).toHaveAttribute("data-item", key ?? "");
+  await expect(page.getByTestId("answer-bar")).toBeVisible();
+});
+
+test("Escape after arming disarms and takes focus off the button, so Enter sends nothing", async ({ page }) => {
+  const file = `src/e2e-esc-${Date.now()}.ts`;
+  await control(`/agent?file=${encodeURIComponent(file)}`);
+  await signIn(page, "/inbox");
+  await page.getByTestId("inbox-list").getByText(file).click();
+  await page.keyboard.press("a");
+  await expect(page.locator('[data-armed="true"]')).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-armed="true"]')).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement?.closest("[data-answer]") ?? null)).toBeNull();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("inbox-list").getByText(file)).toHaveCount(1);
+  await expect(page.getByTestId("answer-bar").getByRole("button", { name: /Approve/ })).toBeEnabled();
+});
+
+test("focus moving to Edit while Deny is armed disarms, so the hint never names another action", async ({ page }) => {
+  const file = `src/e2e-edit-${Date.now()}.ts`;
+  await control(`/agent?file=${encodeURIComponent(file)}`);
+  await signIn(page, "/inbox");
+  await page.getByTestId("inbox-list").getByText(file).click();
+  await page.keyboard.press("d");
+  await expect(page.locator('[data-armed="true"]')).toHaveAttribute("data-answer", "deny");
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: /Edit/ })).toBeFocused();
+  await expect(page.locator('[data-armed="true"]')).toHaveCount(0);
+  await expect(page.getByText(/to deny/)).toHaveCount(0);
+});
+
 test("answers a HITL gate's approval, with the policy reason shown as policy", async ({ page }) => {
   const order = `A-${Date.now()}`;
   await control(`/refund?order=${order}&amount=75`);

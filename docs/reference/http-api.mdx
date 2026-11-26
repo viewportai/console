@@ -78,7 +78,7 @@ trajectory store (use a JSONL trajectory directory), or a HITL Postgres store wi
 | Route | Needs | Does |
 |---|---|---|
 | `GET /api/v1/tokens`, `POST /api/v1/tokens {name, scopes, tenants?}`, `DELETE /api/v1/tokens/:name` | admin | Named tokens, shown once. A token never gets a scope its creator lacks |
-| `GET /api/v1/users`, `PUT /api/v1/users/:id {role, tenants?}`, `DELETE /api/v1/users/:id` | admin | Users and roles. Removing a user ends their sessions; users removed from `console.yaml` are removed on start |
+| `GET /api/v1/users`, `PUT /api/v1/users/:id {role, tenants?}`, `DELETE /api/v1/users/:id` | admin | Users and roles. You can grant only a role whose scopes you hold. Removing a user ends their sessions; users removed from `console.yaml` are removed on start |
 | `POST /api/v1/auth/revoke-sessions {user_id?}` | admin | End every session, or one user's. Sessions also end 7 days idle or 30 days after sign-in. Live sockets re-check within 30 seconds and close on revoke |
 | `GET /api/v1/identity` | | Console's peer id, fingerprint and key storage |
 | `GET /api/v1/doctor` | admin | Protections and warnings |

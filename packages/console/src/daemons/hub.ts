@@ -245,10 +245,7 @@ export class DaemonHub {
         ...filter,
         ...(before ? { before } : {}),
       });
-      for (const info of page.sessions) {
-        this.#applySession(connection.daemonId, info);
-        all.push(info);
-      }
+      for (const raw of page.sessions) all.push(this.applySession(connection.daemonId, raw));
       if (!page.more || page.sessions.length === 0) return all;
       before = page.sessions.at(-1)!.id;
     }
@@ -258,22 +255,28 @@ export class DaemonHub {
     await this.#pageSessions(connection, {});
   }
 
-  #applySession(daemonId: string, info: SessionInfo): void {
+  /**
+   * The one way a `SessionInfo` is stored (second re-review M2): redact (M-A), then apply and announce. Returns the
+   * redacted copy, which is also what HTTP responses carry.
+   */
+  applySession(daemonId: string, raw: SessionInfo): SessionInfo {
+    const info = this.o.cache.redactSession(daemonId, raw);
     if (!this.o.sessions.has(daemonId, info.id) && this.o.sessions.count(daemonId) >= MAX_SESSIONS_PER_DAEMON) {
       this.o.logger?.warn("session quota reached; not caching more sessions for this daemon", { daemon_id: daemonId });
-      return;
+      return info;
     }
     if (this.o.sessions.apply(daemonId, info)) {
       this.o.cache.observe(daemonId, info.id, info.last_seq);
       this.events.emit("session", { daemon_id: daemonId, session: info });
     }
+    return info;
   }
 
   async #onPush(connection: DaemonConnection, push: Push): Promise<void> {
     const daemonId = connection.daemonId;
     switch (push.type) {
       case "session.updated":
-        this.#applySession(daemonId, push.session);
+        this.applySession(daemonId, push.session);
         return;
       case "event": {
         const { type: _t, ...record } = push;
@@ -351,7 +354,7 @@ export class DaemonHub {
       session_id: sessionId,
       after_seq: afterSeq,
     });
-    this.#applySession(daemonId, result.session);
+    this.applySession(daemonId, result.session);
     this.o.cache.observe(daemonId, sessionId, result.latest_seq);
     // wire 3.5: earliest_seq > after_seq + 1 means the daemon compacted the gap; record it, never fetch it.
     if (result.earliest_seq > afterSeq + 1)

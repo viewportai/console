@@ -46,11 +46,19 @@ export function forbiddenAddress(address: string): string | undefined {
     if (groups.every((g) => g === 0)) return "the unspecified address";
     if ((groups[0]! & 0xffc0) === 0xfe80) return "a link-local address";
     if (groups.join(":") === [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254].join(":")) return "a cloud metadata address";
-    // NAT64 (64:ff9b::a.b.c.d, RFC 6052) reaches the embedded IPv4 address: check it.
+    const v4 = (hi: number, lo: number) => `${hi >>> 8}.${hi & 0xff}.${lo >>> 8}.${lo & 0xff}`;
+    // 6to4 (2002:AABB:CCDD::/16, RFC 3056) embeds an IPv4 address in groups 1 and 2.
+    if (groups[0] === 0x2002) return forbiddenAddress(v4(groups[1]!, groups[2]!));
+    // NAT64 local-use 64:ff9b:1::/48 (RFC 8215): where the IPv4 address sits depends on the operator's prefix
+    // length, so none of it is dialable.
+    if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 0x1) return "a local-use NAT64 address";
+    // NAT64 well-known 64:ff9b::/96 (RFC 6052): check the embedded IPv4 address.
     const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
-    // IPv4-mapped (::ffff:a.b.c.d): check the embedded IPv4 address.
-    if (nat64 || (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff)) {
-      return forbiddenAddress(`${groups[6]! >>> 8}.${groups[6]! & 0xff}.${groups[7]! >>> 8}.${groups[7]! & 0xff}`);
+    // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d, deprecated but still parsed).
+    const mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+    const compatible = groups.slice(0, 6).every((g) => g === 0) && (groups[6] !== 0 || groups[7]! > 1);
+    if (nat64 || mapped || compatible) {
+      return forbiddenAddress(v4(groups[6]!, groups[7]!));
     }
     return undefined;
   }

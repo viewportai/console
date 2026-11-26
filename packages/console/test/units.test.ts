@@ -95,9 +95,25 @@ describe("SSRF guard (DESIGN 4.2)", () => {
       "100.100.100.200",
       "64:ff9b::a9fe:a9fe",
       "64:ff9b::169.254.169.254",
+      "::169.254.169.254",
+      "::a9fe:a9fe",
+      "2002:a9fe:a9fe::1",
+      "2002:6464:64c8::",
+      "64:ff9b:1::a9fe:a9fe",
+      "64:ff9b:1:abcd::1",
     ])
       expect(forbiddenAddress(bad), bad).toBeDefined();
-    for (const ok of ["127.0.0.1", "10.0.0.12", "192.168.1.2", "::1", "fd12::1", "example.com"])
+    for (const ok of [
+      "127.0.0.1",
+      "10.0.0.12",
+      "192.168.1.2",
+      "::1",
+      "fd12::1",
+      "example.com",
+      "::10.0.0.12",
+      "2002:0a00:000c::1",
+      "64:ff9b::a00:c",
+    ])
       expect(forbiddenAddress(ok), ok).toBeUndefined();
     await expect(assertDialable("ws://10.0.0.12:7070/v1/connect")).resolves.toBeUndefined();
     await expect(assertDialable("http://10.0.0.12/")).rejects.toMatchObject({ code: "console.pair_target_forbidden" });

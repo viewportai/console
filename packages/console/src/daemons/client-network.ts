@@ -6,6 +6,7 @@ import {
   pair as clientPair,
   type DaemonClient,
   directTransport,
+  type PairedDaemon,
   type PairedDaemonStore,
   relayTransport,
   type TransportFactory,
@@ -20,6 +21,7 @@ import {
   type ResultDataOf,
 } from "@viewportai/daemon/protocol";
 import WebSocket from "ws";
+import { ConsoleError } from "../errors.js";
 import { daemonIdOf } from "../pairing/keys.js";
 import { readPrivateFile } from "../store/home.js";
 import type { ConsoleIdentity } from "../store/identity.js";
@@ -51,9 +53,21 @@ export interface ClientNetworkOptions {
   daemonHome?: string;
   /** SSRF guard resolver (DESIGN 4.2). */
   lookup?: Lookup;
-  /** How long a direct pairing attempt may take before Console aborts it and tries the relay (DESIGN 4.2). */
+  /**
+   * How long a direct pairing attempt may take to reach the daemon (the WebSocket open) before Console aborts it and
+   * tries the relay (DESIGN 4.2). It never covers the operator: under `pair --confirm` the daemon holds the first
+   * message until a person decides. Default 3000.
+   */
   directBudgetMs?: number;
+  /** After the target is reached, how long the Noise handshake may take before the attempt is unreachable. Default 10000. */
+  handshakeBudgetMs?: number;
 }
+
+const unreachable = (target: "direct" | "relay", why: string) =>
+  new TransportError("console.daemon_offline", `The daemon's ${target} address is unreachable: ${why}.`, {
+    reason: "unreachable",
+    target,
+  });
 
 const toTransportError = (error: unknown): Error => {
   const e = error as { code?: unknown; message?: unknown; details?: Record<string, unknown> };
@@ -193,12 +207,38 @@ const transportsFor =
     return prefer === "relay" ? [...relay, ...direct] : [...direct, ...relay];
   };
 
+/** `record` without the targets the SSRF guard refuses; throws `console.pair_target_forbidden` when none is left. */
+async function dialableRecord(record: PairedDaemon, lookup?: Lookup): Promise<PairedDaemon> {
+  const ok = async (url: string | undefined) =>
+    url !== undefined &&
+    (await assertDialable(url, lookup).then(
+      () => true,
+      () => false,
+    ));
+  const direct = await ok(record.direct_url);
+  const relay = await ok(record.relay_url);
+  if (!direct && !relay)
+    throw new ConsoleError("console.pair_target_forbidden", "Console will not dial this daemon's addresses.", {
+      details: { daemon_id: record.daemon_id },
+    });
+  const { direct_url, relay_url, relay_token, ...rest } = record;
+  return {
+    ...rest,
+    ...(direct ? { direct_url } : {}),
+    ...(relay ? { relay_url, ...(relay_token ? { relay_token } : {}) } : {}),
+  };
+}
+
 export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
   const client = options.client ?? { name: "viewport-console", version: "0.0.0" };
   const dialer =
-    (daemonId: string, identity: ConsoleIdentity, prefer?: "direct" | "relay") =>
-    (onState: (s: ClientState) => void, signal?: AbortSignal) =>
-      clientConnect(daemonId, {
+    (daemonId: string, identity: ConsoleIdentity, prefer?: "direct" | "relay", override?: PairedDaemon) =>
+    async (onState: (s: ClientState) => void, signal?: AbortSignal) => {
+      // Every dial checks its targets against the SSRF guard, stored records and probes alike (second re-review
+      // M4): a forbidden target is dropped, and with none left the dial fails as forbidden.
+      const record = override ?? (await options.store.get(daemonId));
+      const allowed = record ? await dialableRecord(record, options.lookup) : undefined;
+      return clientConnect(allowed ?? daemonId, {
         identity,
         store: options.store,
         client,
@@ -206,9 +246,20 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
         transports: transportsFor(daemonId, prefer),
         ...(signal ? { signal } : {}),
       });
+    };
   return {
     connect(target: DaemonTarget, identity: ConsoleIdentity): DaemonTransport {
-      return new ClientTransport(dialer(target.daemonId, identity, target.prefer));
+      const record: PairedDaemon | undefined = target.probe
+        ? {
+            daemon_id: target.daemonId,
+            public_key_b64: target.publicKeyB64,
+            role: "viewer",
+            ...(target.directUrl ? { direct_url: target.directUrl } : {}),
+            ...(target.relayUrl ? { relay_url: target.relayUrl } : {}),
+            ...(target.relayToken ? { relay_token: target.relayToken } : {}),
+          }
+        : undefined;
+      return new ClientTransport(dialer(target.daemonId, identity, target.prefer, record));
     },
 
     async pair(link, o) {
@@ -223,12 +274,50 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
               WebSocket: WebSocket as never,
               ...(link.relayToken ? { token: link.relayToken } : {}),
             });
-      // Direct gets a fixed budget and is aborted before the relay is tried, so two handshakes never race (4.2).
+      // Direct gets a fixed budget to reach the daemon and is aborted before the relay is tried, so two handshakes
+      // never race (4.2). The budget stops at the WebSocket open; the handshake has its own; the first message,
+      // which `pair --confirm` holds for the operator, has none (the daemon times its own prompt out).
       const budget = new AbortController();
-      const timer =
-        o.target === "direct"
-          ? setTimeout(() => budget.abort(new Error("direct attempt timed out")), options.directBudgetMs ?? 3000)
-          : undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = (ms: number, why: string) => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => budget.abort(unreachable(o.target, why)), ms);
+      };
+      const disarm = () => {
+        if (timer) clearTimeout(timer);
+        timer = undefined;
+      };
+      const reach = options.directBudgetMs ?? 3000;
+      const handshake = options.handshakeBudgetMs ?? 10_000;
+      if (o.target === "direct") arm(reach, `no answer within ${reach} ms`);
+      const watched: typeof transport = {
+        kind: transport.kind,
+        async open(openSignal) {
+          const pipe = await transport.open(openSignal);
+          if (o.target !== "direct") return pipe;
+          arm(handshake, `no handshake within ${handshake} ms`);
+          let first = true;
+          return {
+            send: (m) => pipe.send(m),
+            close: (r) => pipe.close(r),
+            get closed() {
+              return pipe.closed;
+            },
+            get closeReason() {
+              return pipe.closeReason;
+            },
+            async receive() {
+              const frame = await pipe.receive();
+              // Handshake message 2 arrived: the daemon is there. What follows may wait for the operator.
+              if (first && frame !== undefined) {
+                first = false;
+                disarm();
+              }
+              return frame;
+            },
+          };
+        },
+      };
       const signal = o.signal ? AbortSignal.any([o.signal, budget.signal]) : budget.signal;
       try {
         const paired = await clientPair(link.text, {
@@ -237,7 +326,7 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
           client,
           name: o.name,
           signal,
-          transports: () => [transport],
+          transports: () => [watched],
         });
         return {
           handshake: { daemon: paired.daemon, role: paired.role as "viewer" | "controller", peer_id: paired.peerId },
@@ -245,9 +334,12 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
           path: paired.via,
         };
       } catch (error) {
+        if (budget.signal.aborted) throw budget.signal.reason;
+        if ((error as { code?: unknown }).code === "daemon.pair_target_unreachable")
+          throw unreachable(o.target, (error as Error).message);
         throw toTransportError(error);
       } finally {
-        if (timer) clearTimeout(timer);
+        disarm();
       }
     },
 

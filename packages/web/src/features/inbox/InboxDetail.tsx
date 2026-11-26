@@ -70,6 +70,10 @@ export function InboxDetail({
   const [editing, setEditing] = useState(false);
   const [andNext, setAndNext] = useState(() => readFlag(APPROVE_AND_NEXT, true));
   const reasonRef = useRef<HTMLTextAreaElement>(null);
+  // Arming an answer moves focus to its button, so Enter (on the button, or anywhere) does what the screen says.
+  const approveRef = useRef<HTMLButtonElement>(null);
+  const denyRef = useRef<HTMLButtonElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const ms = item ? remainingMs(item.expires_at, { now, serverOffsetMs, skewMs }) : Number.NaN;
   const sourceName = item?.source.name ?? "";
@@ -141,8 +145,11 @@ export function InboxDetail({
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || editing) return;
       if (e.key === "Escape") {
-        if (armed) setArmed(null);
-        else if (!isTyping(e.target)) onOpen(undefined);
+        if (armed) {
+          // Disarming also takes focus off the armed button, so a following Enter sends nothing.
+          setArmed(null);
+          rootRef.current?.focus();
+        } else if (!isTyping(e.target)) onOpen(undefined);
         return;
       }
       if (isTyping(e.target)) return;
@@ -150,9 +157,11 @@ export function InboxDetail({
       if (e.key === "a" && mayApprove) {
         e.preventDefault();
         setArmed("approve");
+        approveRef.current?.focus();
       } else if (e.key === "d" && mayDeny) {
         e.preventDefault();
         setArmed("deny");
+        denyRef.current?.focus();
       } else if (e.key === "e" && item?.can_edit && mayApprove) {
         e.preventDefault();
         setEditing(true);
@@ -160,6 +169,9 @@ export function InboxDetail({
         // Enter on a focused control belongs to that control (a focused Deny denies); it confirms the armed answer
         // only when focus is not on anything interactive.
         if (isInteractive(e.target)) {
+          // An answer button that disagrees with the armed answer sends nothing (a guard; focus follows arming).
+          const answer = (e.target as HTMLElement).closest<HTMLElement>("[data-answer]")?.dataset.answer;
+          if (answer && answer !== armed) e.preventDefault();
           setArmed(null);
           return;
         }
@@ -188,7 +200,23 @@ export function InboxDetail({
   const u = urgency(ms);
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="inbox-detail" data-item={item.key}>
+    // biome-ignore lint/a11y/useSemanticElements: a focus target for the answer flow, not a form fieldset
+    <div
+      ref={rootRef}
+      role="group"
+      aria-label="Approval"
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-col outline-none"
+      data-testid="inbox-detail"
+      data-item={item.key}
+      // Focus anywhere but the armed button (Edit, the other answer, a field) disarms: the hint never names an
+      // answer that Enter on the focused control would not send.
+      onFocus={(e) => {
+        const answer = (e.target as HTMLElement).closest<HTMLElement>("[data-answer]")?.dataset.answer;
+        // Functional: arming queues the answer and then focuses its button in the same event.
+        if (e.target !== rootRef.current) setArmed((current) => (answer === current ? current : null));
+      }}
+    >
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         {/* Header */}
         <div className="border-b border-border px-4 py-3 md:px-6 md:py-4">
@@ -424,7 +452,10 @@ export function InboxDetail({
                     size="md"
                     className="flex-1 sm:flex-none"
                     onClick={() => void send("deny")}
-                    onFocus={() => armed === "approve" && setArmed(null)}
+                    ref={denyRef}
+                    data-answer="deny"
+                    // Focus moved here by hand while Approve was armed: disarm, so nothing claims another answer.
+                    onFocus={() => setArmed((a) => (a === "approve" ? null : a))}
                     loading={busy && armed !== "approve"}
                     disabled={!answerable}
                     data-armed={armed === "deny" || undefined}
@@ -444,7 +475,9 @@ export function InboxDetail({
                       armed === "approve" && "ring-2 ring-ink/30 ring-offset-2 ring-offset-surface",
                     )}
                     onClick={() => void send("approve")}
-                    onFocus={() => armed === "deny" && setArmed(null)}
+                    ref={approveRef}
+                    data-answer="approve"
+                    onFocus={() => setArmed((a) => (a === "deny" ? null : a))}
                     loading={busy && armed === "approve"}
                     disabled={!answerable}
                     data-armed={armed === "approve" || undefined}

@@ -13,6 +13,7 @@ import {
   requireScope,
   requireTenant,
   roleOf,
+  roleScopes,
   SCOPES,
   type Scope,
   tenantScope,
@@ -108,7 +109,12 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   );
 
   // ---- local sign-in (DESIGN 3.5): needs Console's Origin, no bearer ------------------------------------------
-  /** Failed sign-in attempts per peer address per minute (review LOW): the token is 256 bits, this keeps guessing calm. */
+  /**
+   * Failed sign-in attempts per peer address per minute (review LOW, re-review L-D). A valid link always signs in,
+   * so a local process cannot lock the owner out by failing on purpose. Past the limit, failures answer 429 instead
+   * of 401: guessing a 256-bit, single-use, 10-minute token is not feasible, so the limit's job is to make a
+   * guessing peer visible and slow to learn anything, not to protect entropy.
+   */
   const logins = new Map<string, number[]>();
   app.post("/api/v1/login", async (c) => {
     checkOrigin(c.req.raw.headers, s.origins, { requireOrigin: true });
@@ -116,13 +122,14 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const peer = remoteAddressOf(c.env) ?? "unknown";
     const now = s.clock.now();
     const recent = (logins.get(peer) ?? []).filter((t) => t > now - 60_000);
-    if (recent.length >= MAX_LOGINS_PER_MINUTE)
-      throw new ConsoleError("console.rate_limited", "Too many failed sign-in attempts. Wait a minute.");
     if (logins.size > 1000) for (const [k, v] of logins) if (v.every((t) => t <= now - 60_000)) logins.delete(k);
     const { token } = await body<{ token?: string }>(c);
     if (typeof token !== "string") throw new ConsoleError("console.invalid_request", "token is required.");
     const exchanged = await s.auth.exchange(token).catch((error: unknown) => {
       logins.set(peer, [...recent, now]);
+      if (recent.length >= MAX_LOGINS_PER_MINUTE) {
+        throw new ConsoleError("console.rate_limited", "Too many failed sign-in attempts. Wait a minute.");
+      }
       throw error;
     });
     const { session, user } = exchanged;
@@ -393,10 +400,15 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     } catch (error) {
       // The daemon answered with an error: nothing happened, the same request id may be retried. Without an answer
       // (offline, timeout) the outcome is unknown and a retry must not resend blindly.
-      // A transport failure after sending carries `details.transport`; the pre-send offline check does not.
-      if (isConsoleError(error, "console.daemon_offline") && error.details?.transport !== undefined)
-        record({ state: "unknown" });
-      else s.db.run("DELETE FROM request_ids WHERE principal = ? AND request_id = ?", p.by, requestId);
+      // Only a definite "nothing happened" frees the id for a retry: the daemon's own error answer, or the
+      // pre-send offline check. Anything else after sending (a lost channel, an internal error) is unknown
+      // (re-review L-C).
+      const nothingHappened =
+        isConsoleError(error, "console.invalid_request") ||
+        isConsoleError(error, "console.daemon_error") ||
+        (isConsoleError(error, "console.daemon_offline") && error.details?.transport === undefined);
+      if (nothingHappened) s.db.run("DELETE FROM request_ids WHERE principal = ? AND request_id = ?", p.by, requestId);
+      else record({ state: "unknown" });
       throw error;
     }
   };
@@ -435,14 +447,14 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       type: "session.start",
       ...(fields as { runner: string; cwd: string }),
     });
-    s.sessions.apply(daemonId, result.session);
+    const started = s.hub.applySession(daemonId, result.session);
     await audit(`start:${daemonId}:${input.idempotency_key}:${p.by}`, p, {
       action: "session_start",
       daemon_id: daemonId,
-      session_id: result.session.id,
+      session_id: started.id,
       ...(tenant ? { tenant } : {}),
     });
-    return c.json({ session: { ...result.session, daemon_id: daemonId } }, 201);
+    return c.json({ session: { ...started, daemon_id: daemonId } }, 201);
   });
 
   app.post("/api/v1/daemons/:daemon_id/sessions/:session_id/:action{input|resize|interrupt|stop}", async (c) => {
@@ -488,8 +500,9 @@ export function createApp(s: ConsoleServices): Hono<Env> {
         } else {
           const graceMs = typeof input.grace_ms === "number" ? { grace_ms: input.grace_ms } : {};
           const stopped = await s.hub.request(session.daemon_id, { type: "session.stop", ...base, ...graceMs });
-          s.sessions.apply(session.daemon_id, stopped.session);
-          data = { session: { ...stopped.session, daemon_id: session.daemon_id } };
+          data = {
+            session: { ...s.hub.applySession(session.daemon_id, stopped.session), daemon_id: session.daemon_id },
+          };
         }
         if (action !== "resize")
           await audit(requestId ? `${action}:${session.id}:${requestId}:${p.by}` : s.ids.next("op"), p, {
@@ -550,8 +563,9 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const kind = c.req.query("kind") as SourceKind | undefined;
     const list = s.sources.list(kind);
     const p = who(c);
-    // Paths and DSNs are operator details: only admins see a source's config.
-    const view = list.map((src) => (p.scopes.has("admin") ? src : { ...src, config: {} }));
+    // Paths and DSNs are operator details: only unscoped admins see a source's config (re-review L-B).
+    const operator = p.scopes.has("admin") && p.tenants === null;
+    const view = list.map((src) => (operator ? src : { ...src, config: {} }));
     return c.json({
       sources:
         kind === undefined || kind === "receipts"
@@ -711,6 +725,12 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       throw new ConsoleError("console.invalid_request", `role is one of ${ROLES.join(", ")}.`);
     const id = c.req.param("id");
     if (id === LOCAL_USER) throw new ConsoleError("console.forbidden", "The local user is always admin.");
+    // A role is a bundle of scopes: nobody grants one they do not hold (re-review H-A), as with tokens.
+    const beyond = roleScopes(input.role).filter((scope) => !p.scopes.has(scope));
+    if (beyond.length > 0)
+      throw new ConsoleError("console.forbidden", `You cannot grant scopes you do not hold: ${beyond.join(", ")}.`, {
+        details: { scopes: beyond },
+      });
     const user = s.auth.upsertUser(id, input.role, input.tenants ?? null, "api");
     await audit(s.ids.next("op"), p, { action: "user_role", target: id, role: input.role });
     return c.json({ user });
@@ -720,6 +740,15 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const p = admin(c);
     const id = c.req.param("id");
     if (id === LOCAL_USER) throw new ConsoleError("console.forbidden", "The local user cannot be removed.");
+    // Removing a proxy user hands them `default_role`: that is a grant too (second re-review L1).
+    const fallback = s.auth.fallbackRole;
+    const beyond = fallback ? roleScopes(fallback).filter((scope) => !p.scopes.has(scope)) : [];
+    if (beyond.length > 0)
+      throw new ConsoleError(
+        "console.forbidden",
+        `Removing this user leaves them on default_role (${fallback}), which grants scopes you do not hold: ${beyond.join(", ")}.`,
+        { details: { scopes: beyond } },
+      );
     if (!s.auth.removeUser(id)) throw new ConsoleError("console.not_found", "No such user.");
     await audit(s.ids.next("op"), p, { action: "user_remove", target: id });
     return c.json({});

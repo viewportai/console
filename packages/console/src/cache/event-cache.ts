@@ -1,4 +1,10 @@
-import type { EventRecord, SessionEventInit } from "@viewportai/daemon/protocol";
+import type {
+  Action,
+  EventRecord,
+  PendingApprovalInfo,
+  SessionEventInit,
+  SessionInfo,
+} from "@viewportai/daemon/protocol";
 import type { Clock } from "../clock.js";
 import { type Database, json, parseJson } from "../store/db.js";
 import { utf8Length } from "../util/encoding.js";
@@ -174,6 +180,63 @@ export class EventCache {
   redact(daemonId: string, record: EventRecord): EventRecord | null {
     const event = this.#redact(daemonId, record);
     return event === null ? null : { ...record, event };
+  }
+
+  /**
+   * An approval's action through the same redactor as its `approval_requested` event (re-review M-A), so a value
+   * redacted in the event is redacted in `SessionInfo`, the inbox item and the trajectory too. The digest stays the
+   * daemon's, over the real action: binding is unchanged. `changed` says the args differ from what the daemon sent.
+   */
+  redactAction(
+    daemonId: string,
+    sessionId: string,
+    pending: Pick<PendingApprovalInfo, "approval_id" | "action" | "action_digest" | "expires_at" | "reason">,
+  ): { action: Action; reason?: string; changed: boolean } {
+    const event = this.#redact(daemonId, {
+      session_id: sessionId,
+      seq: 0,
+      at: pending.expires_at,
+      event: {
+        type: "approval_requested",
+        approval_id: pending.approval_id,
+        action: pending.action,
+        action_digest: pending.action_digest,
+        expires_at: pending.expires_at,
+        ...(pending.reason !== undefined ? { reason: pending.reason } : {}),
+      },
+    } as EventRecord);
+    // A hook that drops the event drops the args and reason too, never the approval (second re-review M3c): it
+    // stays answerable, at least to deny. One that changes the event's type keeps the built-in redaction.
+    const kept =
+      event === null
+        ? { action: { ...pending.action, args: {} } }
+        : event.type === "approval_requested"
+          ? { action: event.action, ...(event.reason !== undefined ? { reason: event.reason } : {}) }
+          : {
+              action: redactSecrets(pending.action),
+              ...(pending.reason !== undefined ? { reason: redactSecrets(pending.reason) } : {}),
+            };
+    const changed =
+      event === null ||
+      JSON.stringify(kept.action) !== JSON.stringify(pending.action) ||
+      kept.reason !== pending.reason;
+    return { ...kept, changed };
+  }
+
+  /** A `SessionInfo` with every daemon-supplied payload redacted: approval args, attributes, the error message. */
+  redactSession(daemonId: string, info: SessionInfo): SessionInfo {
+    if (this.#options.redact === false) return info;
+    return {
+      ...info,
+      pending_approvals: info.pending_approvals.map((p) => {
+        const { action, reason, changed } = this.redactAction(daemonId, info.id, p);
+        if (!changed) return p;
+        const { reason: _raw, ...rest } = p;
+        return { ...rest, action, ...(reason !== undefined ? { reason } : {}), redacted: true };
+      }),
+      ...(info.attributes ? { attributes: redactSecrets(info.attributes) } : {}),
+      ...(info.error ? { error: redactSecrets(info.error) } : {}),
+    };
   }
 
   #redact(daemonId: string, record: EventRecord): SessionEventInit | null {

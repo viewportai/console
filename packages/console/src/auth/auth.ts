@@ -183,6 +183,11 @@ export class Auth {
     return removed;
   }
 
+  /** The role a proven identity with no user entry gets (proxy modes with `default_role`), if any. */
+  get fallbackRole(): ConsoleRole | undefined {
+    return this.options.mode !== "local" ? this.options.defaultRole : undefined;
+  }
+
   /** Remove a user and end their sessions. */
   removeUser(id: string): boolean {
     this.db.run("DELETE FROM auth_sessions WHERE user_id = ?", id);
@@ -228,7 +233,11 @@ export class Auth {
     }
     const user = this.user(principal.id);
     if (user) return userPrincipal(user.id, user.role, user.tenants);
-    return this.options.defaultRole && this.options.mode !== "local" ? principal : undefined;
+    // A proven identity with no user entry gets the configured default role now, never the one it signed in with
+    // (re-review L-E: a removed or re-roled user loses what it had).
+    return this.options.defaultRole && this.options.mode !== "local"
+      ? userPrincipal(principal.id, this.options.defaultRole, null)
+      : undefined;
   }
 
   // ---- local sign-in (DESIGN 3.5, local mode) ----------------------------------------------------------------
