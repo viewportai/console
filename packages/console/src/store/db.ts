@@ -14,6 +14,8 @@ export class Database {
   readonly #db: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
   #depth = 0;
+  /** Tracked here: `DatabaseSync.isOpen` arrived after Node 22.13, where reading it gives undefined. */
+  #closed = false;
 
   private constructor(db: DatabaseSync) {
     this.#db = db;
@@ -28,8 +30,11 @@ export class Database {
       throw new ConsoleError("console.home_invalid", `Could not open the database at ${path}.`, { cause });
     }
     const db = new Database(raw);
+    // busy_timeout first: switching to WAL and migrating both take locks another connection (the server, a CLI
+    // call) may briefly hold; without it they fail at once with SQLITE_BUSY (errcode 5).
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL");
-    db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL");
     db.migrate();
     return db;
   }
@@ -100,9 +105,14 @@ export class Database {
 
   close(): void {
     this.#statements.clear();
-    if (this.#db.isOpen) this.#db.close();
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#db.close();
   }
 }
+
+/** How long a statement waits for another connection's lock before failing. */
+export const BUSY_TIMEOUT_MS = 5000;
 
 /** JSON column helpers. */
 export const json = (value: unknown): string => JSON.stringify(value);

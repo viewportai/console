@@ -20,6 +20,7 @@ import { Database } from "../src/store/db.js";
 import { loadOrCreateIdentity, memoryVault } from "../src/store/identity.js";
 import { secretBox } from "../src/store/secrets.js";
 import { until } from "../src/testing/transport-contract.js";
+import { FAKE_ANTHROPIC_KEY } from "./support/fake-secrets.js";
 
 const runners = () => [
   fakeRunner("chat", [say("hello"), waitForInput(), output("a\n"), output("b\n"), say("done"), exit(0)]),
@@ -89,7 +90,7 @@ describe("presence", () => {
 
   it("redacts obvious secrets", () => {
     const out = redactSecrets({
-      a: "key sk-ant-abcdefghijklmnopqrstuvwxyz0123",
+      a: `key ${FAKE_ANTHROPIC_KEY}`,
       b: ["Bearer abcdefghijklmnopqrstu"],
       n: 1,
     });

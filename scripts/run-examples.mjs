@@ -13,6 +13,10 @@ if (!existsSync(join(root, "packages", "console", "dist", "index.js"))) {
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/API_KEY|TOKEN|SECRET/i.test(key)) delete env[key];
 for (const key of Object.keys(env)) if (key.startsWith("VIEWPORT_")) delete env[key];
+// Node strips TypeScript types without a flag only from 22.18; Console's floor is 22.13, where the flag (22.6+)
+// is needed. NODE_OPTIONS carries it to examples that start child processes of their own.
+const [major, minor] = process.versions.node.split(".").map(Number);
+if (major === 22 && minor < 18) env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --experimental-strip-types`.trim();
 
 const names = readdirSync(dir, { withFileTypes: true })
   .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "main.ts")))

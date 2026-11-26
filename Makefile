@@ -67,4 +67,4 @@ ui-sync:
 	if [ "$$extra" != "$$(echo $(UI_FILES) | tr ' ' '\n' | sort | tr '\n' ' ')" ]; then echo "ui-sync: the landing's src/ui file list changed: $$extra"; status=1; fi; \
 	if [ $$status -eq 0 ]; then echo "ui-sync: src/ui matches $(LANDING_REF)"; fi; exit $$status
 
-check: lint types test build examples docs web-build e2e ui-sync
+check: lint build types test examples docs web-build e2e ui-sync

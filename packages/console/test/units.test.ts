@@ -22,6 +22,7 @@ import {
   toHex,
 } from "../src/util/encoding.js";
 import { codePoints, isValidReason } from "../src/util/text.js";
+import { FAKE_ANTHROPIC_KEY_SHORT } from "./support/fake-secrets.js";
 
 describe("small pieces", () => {
   it("clock: sleep, abort, backoff, system clock", async () => {
@@ -202,7 +203,7 @@ describe("session store and event cache", () => {
         type: "message",
         message_id: "m",
         role: "assistant",
-        content: "key sk-ant-abcdefghijklmnopqrstuvwxyz012",
+        content: `key ${FAKE_ANTHROPIC_KEY_SHORT}`,
       }),
     ]);
     expect(fresh).toHaveLength(3);

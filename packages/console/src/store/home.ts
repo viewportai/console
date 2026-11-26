@@ -89,7 +89,13 @@ export function ensureHome(home: string): void {
  * of the process: the OS releases SQLite's file locks when the process dies, so a crash never leaves a lock that
  * blocks the next start (review M7), and no PID is ever guessed.
  */
+/** How long acquiring the home lock waits out another process's brief hold before saying the home is taken. */
+export const LOCK_WAIT_MS = 1000;
+
 export class HomeLock {
+  /** Tracked here: `DatabaseSync.isOpen` arrived after Node 22.13. */
+  #released = false;
+
   private constructor(
     readonly file: string,
     private readonly db: DatabaseSync,
@@ -118,8 +124,10 @@ export class HomeLock {
 
   static #open(file: string): DatabaseSync {
     try {
-      const db = new DatabaseSync(file, { timeout: 0 } as never);
-      db.exec("PRAGMA busy_timeout = 0");
+      const db = new DatabaseSync(file);
+      // Short, not zero: another process between opening and locking (a CLI probing the home) is transient
+      // contention and is waited out; a Console holding the home keeps its lock past this and gets a clear error.
+      db.exec(`PRAGMA busy_timeout = ${LOCK_WAIT_MS}`);
       db.exec("CREATE TABLE IF NOT EXISTS owner (pid INTEGER)");
       fs.chmodSync(file, 0o600);
       return db;
@@ -139,7 +147,8 @@ export class HomeLock {
   }
 
   release(): void {
-    if (!this.db.isOpen) return;
+    if (this.#released) return;
+    this.#released = true;
     try {
       this.db.exec("ROLLBACK");
     } catch {

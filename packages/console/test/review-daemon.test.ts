@@ -2,6 +2,7 @@ import { createTestSupervisor, exit, fakeRunner, output } from "@viewportai/daem
 import { describe, expect, it } from "vitest";
 import type { DaemonTransport } from "../src/daemons/transport.js";
 import { createTestConsole, until } from "../src/testing/index.js";
+import { FAKE_ANTHROPIC_KEY, FAKE_ANTHROPIC_PREFIX } from "./support/fake-secrets.js";
 
 /** Regression tests for the final adversarial review: H3, M3. */
 describe("review: redaction on every read path (H3)", () => {
@@ -11,9 +12,7 @@ describe("review: redaction on every read path (H3)", () => {
       redact: (event) => (event.type === "output" && "data" in event && event.data?.includes("drop-me") ? null : event),
     });
     const supervisor = createTestSupervisor({
-      runners: [
-        fakeRunner("leaky", [output("key sk-ant-abcdefghijklmnopqrstuvwxyz0123\n"), output("drop-me\n"), exit(0)]),
-      ],
+      runners: [fakeRunner("leaky", [output(`key ${FAKE_ANTHROPIC_KEY}\n`), output("drop-me\n"), exit(0)])],
       clock: tc.clock,
     });
     const daemon = await tc.pairDaemon(supervisor);
@@ -24,10 +23,10 @@ describe("review: redaction on every read path (H3)", () => {
     const { events } = await admin.sessions.events(daemon.daemon_id, session.id);
     const text = JSON.stringify(events);
     expect(text).toContain("[redacted:api_key]");
-    expect(text).not.toContain("sk-ant-");
+    expect(text).not.toContain(FAKE_ANTHROPIC_PREFIX);
     expect(text).not.toContain("drop-me");
     const trajectory = JSON.stringify(await admin.sessions.trajectory(daemon.daemon_id, session.id));
-    expect(trajectory).not.toContain("sk-ant-");
+    expect(trajectory).not.toContain(FAKE_ANTHROPIC_PREFIX);
   });
 });
 

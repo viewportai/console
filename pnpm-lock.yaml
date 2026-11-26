@@ -133,8 +133,8 @@ importers:
         specifier: workspace:*
         version: link:../console
       '@viewportai/evals-viewer':
-        specifier: link:../../../evals-viewer/viewer
-        version: link:../../../evals-viewer/viewer
+        specifier: link:../../../evals/viewer
+        version: link:../../../evals/viewer
       '@xterm/addon-fit':
         specifier: 0.11.0
         version: 0.11.0

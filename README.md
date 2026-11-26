@@ -18,11 +18,11 @@ uses:
 | `console/` | viewportai/console | main |
 | `core/` | viewportai/core | default branch |
 | `hitl/` | viewportai/hitl | default branch |
-| `_work/m5/daemon/` | viewportai/daemon | `m5/refactor` |
-| `evals-viewer/` | viewportai/evals | `viewer/main` (the web UI links `evals-viewer/viewer`) |
+| `_work/m5/daemon/` | viewportai/daemon-ci | `main` (mirror of the daemon's `m5/refactor`) |
+| `evals/` | viewportai/evals | `main` (the web UI links `evals/viewer`) |
 
 Build each sibling first (`.github/workflows/ci.yml` has the exact commands: `pnpm run build` in `core/ts` and
-`hitl/ts`, `pnpm exec tsup` in the daemon, `pnpm --dir viewer run build` in `evals-viewer`). Then:
+`hitl/ts`, `pnpm exec tsup` in the daemon, `pnpm --dir viewer run build` in `evals`). Then:
 
 ```bash
 cd console
@@ -47,7 +47,9 @@ Once published this will be `npx @viewportai/console`.
 ## Embed it, script it
 
 `createConsole()` is what the CLI runs; `connect()` from `@viewportai/console/client` is the typed client. Seven
-end-to-end examples in [examples/ts](./examples/ts) show both, with no API keys. `make examples` runs them:
+end-to-end examples in [examples/ts](./examples/ts) show both, with no API keys. `make examples` runs them (to run
+one by hand after `make build`: `node examples/ts/<name>/main.ts` on Node 22.18 or newer, or
+`node --experimental-strip-types examples/ts/<name>/main.ts` on 22.13 to 22.17):
 
 | Example | Shows |
 |---|---|

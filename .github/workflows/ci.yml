@@ -33,17 +33,18 @@ jobs:
           ref: main
           path: _work/m5/daemon
           ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
-      # 2026-11-25: @viewportai/evals-viewer lives on the evals repo's viewer/main branch until it merges into
-      # m1/evals; packages/web links it at ../evals-viewer/viewer, the same path as the local worktree. Once merged,
-      # check out evals once and point the link at evals/viewer.
+      # @viewportai/evals-viewer lives in the evals repo under viewer/ (on main, its default branch);
+      # packages/web links it at ../evals/viewer.
       - uses: actions/checkout@v4
         with:
           repository: viewportai/evals
-          ref: viewer/main
-          path: evals-viewer
+          ref: main
+          path: evals
           ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}"
       # pnpm first, so setup-node can restore the shared pnpm store (same pattern as viewportai/context).
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        # The workspace root is the parent of console/, so point the action at Console's packageManager field.
+        with: { package_json_file: console/package.json }
       - uses: actions/setup-node@v4
         with:
           node-version: "${{ matrix.node }}"
@@ -53,7 +54,11 @@ jobs:
             core/pnpm-lock.yaml
             hitl/pnpm-lock.yaml
             _work/m5/daemon/pnpm-lock.yaml
-            evals-viewer/pnpm-lock.yaml
+            evals/pnpm-lock.yaml
+      # The corepack bundled with Node 22.13 carries npm's old signing keys and rejects pnpm downloads
+      # ("Cannot find matching keyid"). The daemon's and Console's make targets call `corepack pnpm`, so install a
+      # current corepack (verification stays on) before any of them run.
+      - run: npm install -g corepack@0.36.0
       # Siblings are linked by path, so their dist is built from source here (never committed), each with its own
       # build script and a frozen lockfile. Order: core first (hitl links it), then hitl, the daemon, the viewer.
       - name: Build core's TS (link:../core/ts resolves to its dist)
@@ -66,9 +71,9 @@ jobs:
         run: pnpm install --frozen-lockfile && make build
         working-directory: _work/m5/daemon
       # The viewer is built before the web UI bundles it (make web-build checks its dist is not older than src).
-      - name: Build the evals viewer (link:../../../evals-viewer/viewer)
+      - name: Build the evals viewer (link:../../../evals/viewer)
         run: pnpm install --frozen-lockfile && pnpm --dir viewer run build
-        working-directory: evals-viewer
+        working-directory: evals
       - run: make setup
         working-directory: console
       # Locally e2e uses an existing browser and never downloads one; CI installs Chromium for it.
