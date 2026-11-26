@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowedAnswers,
   answerBlock,
   filterInbox,
   flatOrder,
@@ -7,6 +8,7 @@ import {
   groupInbox,
   newestCopy,
   nextAfter,
+  restrictionNote,
   step,
   upsertItem,
 } from "../src/features/inbox/model";
@@ -174,5 +176,16 @@ describe("keyboard targets (review H1)", () => {
     expect(isInteractive(null)).toBe(false);
     expect(isTyping(checkbox)).toBe(false);
     expect(isTyping(document.createElement("textarea"))).toBe(true);
+  });
+});
+
+describe("answers the gate allows (hitl `answers`)", () => {
+  it("offers both unless restricted, and says why one is missing", () => {
+    expect(allowedAnswers(item())).toEqual(["approve", "deny"]);
+    expect(allowedAnswers(item({ answers: [] }))).toEqual(["approve", "deny"]);
+    expect(allowedAnswers(item({ answers: ["deny"] }))).toEqual(["deny"]);
+    expect(restrictionNote(item())).toBeUndefined();
+    expect(restrictionNote(item({ answers: ["deny"] }))).toMatch(/deny only/);
+    expect(restrictionNote(item({ answers: ["approve"] }))).toMatch(/approve only/);
   });
 });

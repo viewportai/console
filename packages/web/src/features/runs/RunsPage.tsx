@@ -89,16 +89,8 @@ export function RunsPage() {
         <SkeletonRows />
       ) : trajSources.length === 0 ? (
         <Empty icon={<RiPlayList2Line size={18} />} title="No trajectory stores">
-          Register a trajectory store to see durable runs that span processes and episodes: add a source of kind{" "}
-          <span className="font-mono text-[12px] text-ink">trajectories</span> in{" "}
-          <Link
-            to="/settings/$section"
-            params={{ section: "sources" }}
-            className="text-ink underline underline-offset-4"
-          >
-            Settings
-          </Link>
-          , or under <span className="font-mono text-[12px] text-ink">sources:</span> in console.yaml.
+          Register a trajectory store to see durable runs that span processes and episodes:{" "}
+          <code className="font-mono text-[12px] text-ink">viewport-console sources add trajectories &lt;dir&gt;</code>
         </Empty>
       ) : runs.error ? (
         <div className="p-4 md:p-6">

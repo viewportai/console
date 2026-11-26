@@ -299,7 +299,7 @@ Every Console operation with an effect, what happens when it runs twice, and the
 |---|---|---|
 | Answer an approval | Outbox message id, one per (item key, principal, digest) | Returns the first answer's result; HITL dedupes by `webhook-id`; the daemon returns the original result when the same caller repeats its winning decision (wire 3.3) |
 | Start a session | `idempotency_key` per form submit or API call (wire 3.3) | Same session returned; different intent fails `daemon.idempotency_conflict` |
-| Session input, resize, interrupt, stop | Client request id, deduped for 10 minutes | Input is re-sent only when the session's events show it did not arrive (the wire does not dedupe input); stop is naturally idempotent |
+| Session input, resize, interrupt, stop | Client request id, recorded as pending before sending (an atomic insert, so concurrent retries cannot both send) and deduped for 10 minutes | A repeat returns the first result. A daemon error clears the id for a retry. A lost channel after sending leaves the outcome unknown: a retry with that id is refused `console.conflict` (`details.state: "unknown"`); the client checks the session's events and sends with a new id only if the input did not arrive (the wire does not dedupe input). Stop is naturally idempotent |
 | Continue an interrupted session | `idempotency_key` derived from the old session id | Same new session returned |
 | Pair a daemon | The offer (single use) | Second redeem fails `pair_offer_invalid`; Console then tries a session-mode connect (4.2) and reports success if it works |
 | Ingest a HITL delivery | Inbound message id | Duplicate is 200 and changes nothing |
@@ -1021,7 +1021,7 @@ and make the safe deployment easy. Row 1 is therefore first.
 
 | # | Threat | Mitigation |
 |---|---|---|
-| 1 | **A same-user agent takes over Console.** A prompt-injected agent with shell access, running as the same OS user, reads Console's identity and connects to every paired daemon as a controller (approving its own tool calls), or reads a token, or reads the daemon's owner token | Stated in docs and printed by `doctor` when Console and a daemon share a user. Identity key in the OS keychain when available, else encrypted under `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set. The CLI token has no `approve` scope. Docs recommend agents under a separate OS user or in a container, or Console on another machine. The local token does not answer approvals unless `local_approvals: true` (wire 3.2). When the daemon enforces child isolation (`child_isolation: "home"`), children cannot read `~/.viewport` at all (wire 7); that sandbox is not implemented yet, so daemons report `"none"` today. Console never claims sandbox protection it did not observe: on `"none"`, `doctor`, the Daemons screen and the first-run notice say plainly that agents on that machine running as the same user can read the daemon's home and Console's key |
+| 1 | **A same-user agent takes over Console.** A prompt-injected agent with shell access, running as the same OS user, reads Console's identity and connects to every paired daemon as a controller (approving its own tool calls), or reads a token, or reads the daemon's owner token | Stated in docs and printed by `doctor` when Console and a daemon share a user. Identity key in the OS keychain when available, else encrypted under `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set. The CLI token has no `approve` scope, but it can mint a sign-in link (the local admin), so it is approve-equivalent and is not claimed as a protection (build amendment, review B1). Docs recommend agents under a separate OS user or in a container, or Console on another machine. The local token does not answer approvals unless `local_approvals: true` (wire 3.2). When the daemon enforces child isolation (`child_isolation: "home"`), children cannot read `~/.viewport` at all (wire 7); that sandbox is not implemented yet, so daemons report `"none"` today. Console never claims sandbox protection it did not observe: on `"none"`, `doctor`, the Daemons screen and the first-run notice say plainly that agents on that machine running as the same user can read the daemon's home and Console's key |
 | 2 | **XSS through agent output.** Output, messages, tool args, names and eval trajectories are attacker-influenced. Script in the Console origin holds controller power | React only, no `dangerouslySetInnerHTML` (lint rule); markdown in messages rendered with raw HTML disabled; images never auto-load (shown as links); strict CSP: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`; `require-trusted-types-for 'script'`; results-dir files never served as HTML (7.2); terminal per 5.3 |
 | 3 | **Approval spoofing in the UI.** Args crafted to look benign (bidi overrides, zero-width, look-alike names, huge payloads) | Full args always reachable; invisible characters rendered visibly; truncation labeled with the digest; large actions fetched in full and verified before they can be answered; policy reasons separated from agent text; daemon names always next to their fingerprint |
 | 4 | **Stale or mismatched answers** | Digest check on submit; the digest travels to the source and the source re-checks it (HITL review `digest`, daemon `action_digest`); outbox with one message id per answer |
@@ -1484,8 +1484,39 @@ reason.
     lines 90%, branches 85%. Screens are covered end to end by Playwright against the built server.
 33. **Session default view** is also Terminal when a session wrote output and no structured events, whatever the
     runner reports.
-34. **Redacted values** (HITL round 2: `[redacted sha256:<12 hex>]`) render as they arrive, in a dashed "redacted"
-    treatment, never styled as data; Edit says why it is not offered when the gate redacted anything.
+34. **Redacted values** (HITL's marker `[redacted <alg>:<hex>]`, currently `hmac`) render as they arrive, in a
+    dashed "redacted" treatment only when the item says the gate redacted it (`redacted: true`), so an agent cannot
+    make a real value look redacted; Edit says why it is not offered when the gate redacted anything.
+35. **Paging and limits in the UI:** Inbox Recent and Receipts load further pages with the server's `next` cursor
+    (`after`); an item restricted by the gate (`answers`, for example deny-only) shows only the allowed buttons and
+    says why; a `console.rate_limited` 429 shows a calm "Console is busy" state and retries with backoff.
+
+36. **Final adversarial review fixes** (each with a regression test in `test/review-*.test.ts` or the suite it
+    touches):
+    - B1: a token never gets a scope its creator lacks; sign-in links need `approve` or the CLI's own token, which
+      is therefore approve-equivalent (11 row 1 no longer claims it as a protection).
+    - H1: tenant-scoped principals cannot administer Console (users, tokens, sources, doctor, identity, pairing).
+    - H2: a failed re-pair never deletes or replaces an existing pairing.
+    - H3: every daemon event passes the redactor on every read path, cached or read through.
+    - M1: every route needs `read` except `/me` and `/logout`; tickets too.
+    - M2: `DELETE /users/:id`, `POST /auth/revoke-sessions`, a 30-day absolute session lifetime, `console.yaml`
+      users pruned on start, live sockets re-check their principal every 30 s and on every credential change.
+    - M3: a priority lane (4) per daemon for answers and control beside the 8 for reads; one HTTP request pulls at
+      most 20 daemon pages; at most 4 concurrent daemon reads per principal (429 `console.rate_limited`).
+    - M4: control request ids recorded pending before sending (3.7).
+    - M5: the review key lives in the keychain when there is one, else sealed; HITL store DSNs are sealed and shown
+      without credentials; plaintext secrets are re-sealed on start once a key is set; `secrets_encrypted` is true
+      only when nothing is plaintext, and `doctor` lists what is.
+    - M6: inbox tenant scope, tenant filter, paging (`after`, `next`) and counts run in SQL.
+    - M7: `console.lock` is a SQLite file held in an exclusive transaction: the OS releases it when the process
+      dies, so a crash never blocks the next start.
+    - LOW: SSRF also refuses `0.0.0.0/8`, `100.100.100.200` and NAT64 (`64:ff9b::/96`) forms; the dialer resolves
+      again after the check, so DNS rebinding between the two is a documented residual risk (pairing stays
+      admin-only with fingerprints). Status pulls sign `GET approvals/<id>` in both protocols. HITL's allowed
+      `answers` are kept and enforced. Delivered tenants follow the tenant regex (never `""`). Receipts page across
+      chains with a per-chain cursor. `up` never writes a sign-in link to `console.log`. Sign-in attempts are
+      limited to 10 a minute per peer. `approval.get` is capped at 8 MiB and 512 chunks. Cloudflare Access tokens
+      must be RS256 with `exp` and `email`. Docs warn against `default_role` in Tailscale mode.
 
 ## Build status
 
@@ -1524,4 +1555,6 @@ reason.
 - [x] Build, examples and docs slice: seven keyless examples in `examples/ts` run by `make examples` (plus a check
       that the server still serves the built web UI); 14 docs pages under `docs/`, code only through `<include>`,
       checked by `make docs` (scripts/check-docs.mjs)
-- [ ] Adversarial review of the build
+- [x] Adversarial review of the build, backend findings (B1, H1 to H3, M1 to M7, LOW, second review) fixed with
+      regression tests (amendment 35); `make check` green on Node 22.22.2: 172 tests, branches 85.7%, 7 examples,
+      14 docs pages, 16 e2e

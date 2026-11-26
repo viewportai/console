@@ -161,6 +161,19 @@ const writer = {
 const laptop = await pairDaemon("laptop", [runners.write(), writer], { isolation: "home" });
 const start = (d, runner, opts = {}) => d.supervisor.start(runner, { cwd: "/home/dev/src/api", ...opts });
 
+// Sessions the control server starts for tests. A daemon runs at most 16 sessions at once, and test sessions wait
+// (for input or an approval), so the oldest ones are stopped once a daemon holds more than 8: repeated runs never
+// hit the cap, and the seeded sessions are never touched.
+const testSessions = new Map();
+async function startForTest(d, runner, opts) {
+  const list = testSessions.get(d) ?? [];
+  testSessions.set(d, list);
+  while (list.length >= 8) await d.supervisor.stop(list.shift(), 0).catch(() => {});
+  const s = await start(d, runner, opts);
+  list.push(s.id ?? s.info?.id);
+  return s;
+}
+
 // ---- HITL gate (plain webhook channel) -----------------------------------------------------------------------
 const added = await app.sources.add({
   kind: "hitl",
@@ -278,7 +291,7 @@ const control = createServer(async (req, res) => {
     if (url.pathname === "/state")
       return send(200, { daemons: { build_box: buildBox.daemon_id, laptop: laptop.daemon_id }, gate: added.source.id });
     if (url.pathname === "/xss") {
-      const s = await start(buildBox, "agent-sdk", { name: `xss ${XSS}`, tenant: "acme" });
+      const s = await startForTest(buildBox, "agent-sdk", { name: `xss ${XSS}`, tenant: "acme" });
       return send(200, { session_id: s.id ?? s.info?.id });
     }
     if (url.pathname === "/offer") {
@@ -295,7 +308,7 @@ const control = createServer(async (req, res) => {
     if (url.pathname === "/agent") {
       // A fresh approval on the laptop daemon, with a unique path the test can find.
       const file = url.searchParams.get("file") ?? `src/e2e-${Date.now()}.ts`;
-      const s = await start(laptop, "e2e-writer", {
+      const s = await startForTest(laptop, "e2e-writer", {
         name: `write ${file}`,
         prompt: file,
         tenant: url.searchParams.get("tenant") ?? "acme",
@@ -303,7 +316,7 @@ const control = createServer(async (req, res) => {
       return send(200, { session_id: s.id ?? s.info?.id, file });
     }
     if (url.pathname === "/shell") {
-      const s = await start(buildBox, "command", {
+      const s = await startForTest(buildBox, "command", {
         name: url.searchParams.get("name") ?? "shell",
         terminal: true,
         tenant: "acme",

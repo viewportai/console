@@ -31,6 +31,14 @@ export interface InboxPage {
   counts: Record<string, number>;
   /** Per daemon id: the daemon's clock minus Console's, in ms (DESIGN 4.6). */
   clock_skew_ms: Record<string, number>;
+  /** Pass back as `after` for the next page; null on the last one. */
+  next: string | null;
+}
+
+/** A page of receipts: pass `next` back as `after` for the following page (null on the last). */
+export interface ReceiptPage {
+  receipts: Receipt[];
+  next: string | null;
 }
 
 /** An API error: `{ code, message, details? }` with the HTTP status. */
@@ -423,14 +431,20 @@ export class ConsoleClient {
       (await this.request<{ items: InboxItem[] }>("GET", "/api/v1/inbox", { query })).items.map((i) => this.#bind(i)),
     /** Items with the pending counts per source and each daemon's clock skew (for countdowns, DESIGN 6.4). */
     query: async (
-      query: { status?: InboxStatus; source_id?: string; tenant?: string; limit?: number } = {},
+      query: { status?: InboxStatus; source_id?: string; tenant?: string; limit?: number; after?: string } = {},
     ): Promise<InboxPage> => {
       const page = await this.request<{
         items: InboxItem[];
+        next?: string | null;
         counts: Record<string, number>;
         clock_skew_ms: Record<string, number>;
       }>("GET", "/api/v1/inbox", { query });
-      return { items: page.items.map((i) => this.#bind(i)), counts: page.counts, clock_skew_ms: page.clock_skew_ms };
+      return {
+        items: page.items.map((i) => this.#bind(i)),
+        next: page.next ?? null,
+        counts: page.counts,
+        clock_skew_ms: page.clock_skew_ms,
+      };
     },
     /** Bind answers to an item that arrived over the live socket. */
     bind: (item: InboxItem): ClientInboxItem => this.#bind(item),
@@ -516,8 +530,27 @@ export class ConsoleClient {
         limit?: number;
         tenant?: string;
       } = {},
-    ) =>
-      (await this.request<{ receipts: Receipt[] }>("GET", `/api/v1/sources/${enc(id)}/receipts`, { query })).receipts,
+    ) => (await this.sources.receiptsPage(id, query)).receipts,
+    /** A page of receipts with its `next` cursor (pass it back as `after`). */
+    receiptsPage: async (
+      id: string,
+      query: {
+        kind?: string;
+        approval_id?: string;
+        by?: string;
+        after_seq?: number;
+        after?: string;
+        limit?: number;
+        tenant?: string;
+      } = {},
+    ): Promise<ReceiptPage> => {
+      const page = await this.request<{ receipts: Receipt[]; next?: string | null }>(
+        "GET",
+        `/api/v1/sources/${enc(id)}/receipts`,
+        { query },
+      );
+      return { receipts: page.receipts, next: page.next ?? null };
+    },
     /** Verify every visible chain of a source (one per tenant, plus the default), or one tenant's. */
     verify: (id: string, query: { tenant?: string } = {}) =>
       this.request<VerifyView>("GET", `/api/v1/sources/${enc(id)}/verify`, { query }),

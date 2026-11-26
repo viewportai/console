@@ -12,7 +12,11 @@ Console cannot fix that from inside the same account. What it does:
 
 - The identity key goes to the OS keychain when one is available. Otherwise it is in `identity.json` (0600),
   sealed when `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set.
-- The CLI's own token has no `approve` scope.
+- The CLI's own token has no `approve` scope, but it can mint a sign-in link, which signs in as the local admin.
+  Treat it as approve-equivalent: anything that can read `<home>/cli-token` can answer approvals.
+- Secrets at rest (the review key, relay tokens, HITL secrets, store DSNs) are sealed when
+  `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set, and plaintext left from before is sealed on the next start. `doctor`
+  lists every secret still stored in plaintext.
 - `viewport-console doctor` says which protections are active and warns for every daemon that reports no child
   isolation.
 - Console refuses a home inside the current directory or the OS temp directory. Agents can write to both.
@@ -35,7 +39,7 @@ agents you do not trust as a separate OS user or in a container, or run Console 
 | Forged or replayed HITL messages | Signatures over the raw body, a 5 minute window, message id dedupe for 24 hours, a per-source rate limit, a 1,000,000 byte cap. Reviews on the console channel are Ed25519-signed by a key the gated app never sees |
 | Leaked HITL approve links | `links` are dropped on ingest |
 | A malicious relay | It cannot read or forge messages. Its `reject` frames and close reasons are shown as unverified and never delete a pairing |
-| Phishing or SSRF through pair links | Admin-only pairing behind a confirmation with full fingerprints. Console never dials link-local or metadata addresses |
+| Phishing or SSRF through pair links | Admin-only pairing behind a confirmation with full fingerprints. Console never dials link-local, cloud metadata (including `100.100.100.200` and NAT64 forms) or `0.0.0.0/8` addresses. Residual risk: the check resolves the host, then the dialer resolves it again, so a DNS server that answers differently the second time (rebinding) can still steer the dial. Pairing is admin-only and shows the daemon's fingerprint before it completes |
 | Path traversal through sources | Admin-only registration, realpath confinement, allowlisted names, no dotfiles |
 | Tampering with history | Hash chains verify on every read. Anchors kept outside Console catch a full rewrite |
 | Secrets in logs and receipts | Silent logs. Receipts hold digests, never args or input. Obvious secrets are redacted before events are cached; a `redact` hook and `cache.output: false` go further |

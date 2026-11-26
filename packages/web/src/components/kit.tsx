@@ -216,6 +216,7 @@ export function Empty({
 export function ErrorState({ error, className, retry }: { error: unknown; className?: string; retry?: () => void }) {
   const e = describeError(error);
   if (e.code === "console.not_supported") return <NotSupported message={e.message} className={className} />;
+  if (e.code === "console.rate_limited" || e.status === 429) return <Busy className={className} retry={retry} />;
   return (
     <div
       role="alert"
@@ -234,6 +235,28 @@ export function ErrorState({ error, className, retry }: { error: unknown; classN
       {retry && (
         <button type="button" onClick={retry} className="shrink-0 text-sm font-medium underline underline-offset-4">
           Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A per-principal read limit (429): a pause, not a failure. */
+export function Busy({ className, retry }: { className?: string; retry?: () => void }) {
+  return (
+    <div
+      role="status"
+      className={cn("flex items-start gap-3 rounded-md border border-border bg-surface px-4 py-3 text-sm", className)}
+      data-state="rate-limited"
+    >
+      <span className="dot mt-1.5" data-tone="muted" data-pulse aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">Console is busy</p>
+        <p className="mt-0.5 text-muted">Too many reads at once from this session. It tries again in a moment.</p>
+      </div>
+      {retry && (
+        <button type="button" onClick={retry} className="shrink-0 text-sm font-medium underline underline-offset-4">
+          Try now
         </button>
       )}
     </div>

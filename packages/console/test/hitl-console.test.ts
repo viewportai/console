@@ -133,7 +133,7 @@ describe("one person counts once per approval (hitl 2dacaa5)", () => {
 });
 
 describe("HITL default secret redaction (hitl 0e7a817)", () => {
-  it("shows a masked secret as [redacted sha256:...], unchanged by Console, and offers no edit", async () => {
+  it("shows a masked secret as HITL marks it ([redacted <digest>]), unchanged by Console, and offers no edit", async () => {
     await using tc = await createTestConsole();
     const { refund } = await setup(tc);
     void refund({ amount: 3, token: "tok_123456" }).catch(() => {});

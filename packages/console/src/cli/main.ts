@@ -31,7 +31,8 @@ const USAGE = `viewport-console [command] [options]
   open                     print a new sign-in link
   pair [<link>]            pair a daemon from a link; no argument: the daemon on this machine
   daemons [rm <id>]        list or remove paired daemons
-  sources [add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>] [--webhook] | rm <id>]
+  sources [add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>]
+           [--webhook] | rm <id>]
   tokens [add <name> --scopes read,control | rm <name>]
   receipts [verify | anchor]
   identity [rotate]
@@ -46,6 +47,7 @@ interface Flags {
   open: boolean;
   pair: boolean;
   sources: boolean;
+  link: boolean;
   json: boolean;
   name?: string;
   "reply-url"?: string;
@@ -66,6 +68,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       "no-open": { type: "boolean", default: false },
       "no-pair": { type: "boolean", default: false },
       "no-sources": { type: "boolean", default: false },
+      "no-link": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       name: { type: "string" },
       "reply-url": { type: "string" },
@@ -86,6 +89,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       open: !values["no-open"],
       pair: !values["no-pair"],
       sources: !values["no-sources"],
+      link: !values["no-link"],
       json: values.json ?? false,
       ...(values.name ? { name: values.name } : {}),
       ...(values["reply-url"] ? { "reply-url": values["reply-url"] } : {}),
@@ -314,17 +318,23 @@ async function sources(
               path: path.resolve(io.cwd, rest[2]),
               ...(flags.name ? { name: flags.name } : {}),
             }
-          : kind === "hitl" && flags.name
+          : kind === "trajectories" && rest[2]
             ? {
-                kind: "hitl" as const,
-                name: flags.name,
-                ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}),
-                ...(flags.webhook ? { protocol: "webhook" as const } : {}),
+                kind: "trajectories" as const,
+                dir: path.resolve(io.cwd, rest[2]),
+                ...(flags.name ? { name: flags.name } : {}),
               }
-            : undefined;
+            : kind === "hitl" && flags.name
+              ? {
+                  kind: "hitl" as const,
+                  name: flags.name,
+                  ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}),
+                  ...(flags.webhook ? { protocol: "webhook" as const } : {}),
+                }
+              : undefined;
     if (!input) {
       io.err(
-        "Usage: sources add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>] [--webhook]",
+        "Usage: sources add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>] [--webhook]",
       );
       return 2;
     }
@@ -392,7 +402,9 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
       }
       if (shown.length) io.out(`Showing ${shown.join(" and ")}`);
     }
-    if (app.services.auth.mode === "local") {
+    // `up` runs serve with --no-link: a sign-in link is a credential and its output goes to console.log (review LOW).
+    if (app.services.auth.mode === "local" && !flags.link) io.out("Sign in: run `viewport-console open`.");
+    else if (app.services.auth.mode === "local") {
       const link = await app.signInLink();
       if (flags.open && io.open) io.open(link);
       io.out(`Sign in: ${link}`);
@@ -412,6 +424,7 @@ function up(home: string, flags: Flags, io: CliIO): number {
     process.argv[1]!,
     "serve",
     "--no-open",
+    "--no-link",
     "--home",
     home,
     ...(flags.port ? ["--port", flags.port] : []),
@@ -423,7 +436,7 @@ function up(home: string, flags: Flags, io: CliIO): number {
     env: io.env as NodeJS.ProcessEnv,
   });
   child.unref();
-  io.out(`Started (pid ${child.pid}). Logs: viewport-console logs`);
+  io.out(`Started (pid ${child.pid}). Sign in: viewport-console open. Logs: viewport-console logs`);
   return 0;
 }
 

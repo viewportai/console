@@ -35,6 +35,7 @@ type Env = { Variables: { principal: Principal } };
 const MAX_BODY_BYTES = 1_000_000;
 /** Daemon pages one trajectory request may pull: 20 pages of up to 5,000 events. */
 const MAX_TRAJECTORY_PAGES = 20;
+const MAX_LOGINS_PER_MINUTE = 10;
 /** Daemon reads one principal may run at once (events, trajectory). */
 const MAX_READS_PER_PRINCIPAL = 4;
 const REQUEST_ID_TTL_MS = 10 * 60_000;
@@ -107,12 +108,24 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   );
 
   // ---- local sign-in (DESIGN 3.5): needs Console's Origin, no bearer ------------------------------------------
+  /** Failed sign-in attempts per peer address per minute (review LOW): the token is 256 bits, this keeps guessing calm. */
+  const logins = new Map<string, number[]>();
   app.post("/api/v1/login", async (c) => {
     checkOrigin(c.req.raw.headers, s.origins, { requireOrigin: true });
     if (s.auth.mode !== "local") throw new ConsoleError("console.forbidden", "Sign-in links are for local mode.");
+    const peer = remoteAddressOf(c.env) ?? "unknown";
+    const now = s.clock.now();
+    const recent = (logins.get(peer) ?? []).filter((t) => t > now - 60_000);
+    if (recent.length >= MAX_LOGINS_PER_MINUTE)
+      throw new ConsoleError("console.rate_limited", "Too many failed sign-in attempts. Wait a minute.");
+    if (logins.size > 1000) for (const [k, v] of logins) if (v.every((t) => t <= now - 60_000)) logins.delete(k);
     const { token } = await body<{ token?: string }>(c);
     if (typeof token !== "string") throw new ConsoleError("console.invalid_request", "token is required.");
-    const { session, user } = await s.auth.exchange(token);
+    const exchanged = await s.auth.exchange(token).catch((error: unknown) => {
+      logins.set(peer, [...recent, now]);
+      throw error;
+    });
+    const { session, user } = exchanged;
     return c.json({ session, user: { id: user.id, role: user.role } }, 201);
   });
 
@@ -588,7 +601,8 @@ export function createApp(s: ConsoleServices): Hono<Env> {
 
   app.get("/api/v1/sources/:source_id/receipts", async (c) => {
     const q = c.req.query();
-    const receipts = await s.receipts.list(c.req.param("source_id"), who(c), {
+    const page = await s.receipts.list(c.req.param("source_id"), who(c), {
+      ...(q.after ? { after: q.after } : {}),
       ...(q.kind ? { kind: q.kind } : {}),
       ...(q.approval_id ? { approval_id: q.approval_id } : {}),
       ...(q.by ? { by: q.by } : {}),
@@ -596,7 +610,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       after_seq: int(q.after_seq, 0),
       limit: int(q.limit, 100, 1, 1000),
     });
-    return c.json({ receipts });
+    return c.json(page);
   });
 
   app.get("/api/v1/sources/:source_id/verify", async (c) =>

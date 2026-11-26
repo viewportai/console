@@ -3,7 +3,14 @@ import { ConsoleClient, type DaemonView, type InboxItem, type SessionView } from
 import { describe, expect, it, vi } from "vitest";
 import { insertSorted, SessionStream } from "../src/features/sessions/stream";
 import { applyLiveMessage } from "../src/lib/live";
-import { qk } from "../src/lib/queries";
+import {
+  forgetRecent,
+  mergeRecentItems,
+  mergeRecentSessions,
+  qk,
+  rememberItem,
+  rememberSession,
+} from "../src/lib/queries";
 import { item } from "./fixtures";
 
 const ev = (seq: number) => ({
@@ -193,5 +200,57 @@ describe("live messages update the cached lists", () => {
       ["ses_1", 12],
     ]);
     expect(q.getQueryData<{ session: SessionView }>(qk.session("vpd_a", "ses_1"))?.session.last_seq).toBe(12);
+  });
+});
+
+describe("no push is lost between the list read and the live subscription", () => {
+  const s = (id: string, last_seq: number) =>
+    ({
+      id,
+      daemon_id: "vpd_a",
+      last_seq,
+      status: "running",
+      created_at: "x",
+      pending_approvals: [],
+    }) as unknown as SessionView;
+  it("merges sessions pushed during a list read: missing ones added, older copies replaced", () => {
+    forgetRecent();
+    rememberSession(s("ses_new", 1));
+    rememberSession(s("ses_old", 9));
+    const merged = mergeRecentSessions([s("ses_old", 4), s("ses_kept", 2)]);
+    expect(merged.map((x) => [x.id, x.last_seq])).toEqual([
+      ["ses_new", 1],
+      ["ses_old", 9],
+      ["ses_kept", 2],
+    ]);
+    // A fetched copy newer than the push wins.
+    expect(mergeRecentSessions([s("ses_old", 12)]).find((x) => x.id === "ses_old")?.last_seq).toBe(12);
+    // Pushes expire after a minute.
+    expect(mergeRecentSessions([], Date.now() + 120_000)).toEqual([]);
+    forgetRecent();
+  });
+
+  it("merges inbox pushes during a read, never stepping a decided item back", () => {
+    forgetRecent();
+    rememberItem(item({ key: "fresh" }));
+    rememberItem({ ...item({ key: "x" }), status: "approved" } as InboxItem);
+    const merged = mergeRecentItems([item({ key: "x" })]);
+    expect(merged.map((i) => [i.key, i.status])).toEqual([
+      ["x", "approved"],
+      ["fresh", "pending"],
+    ]);
+    forgetRecent();
+  });
+
+  it("the daemons topic's first result reconciles the session lists, and pushes are remembered", async () => {
+    forgetRecent();
+    const q = new QueryClient();
+    await q.fetchQuery({ queryKey: qk.sessions({}), queryFn: async () => ({ sessions: [], more: false }) });
+    expect(q.getQueryState(qk.sessions({}))?.isInvalidated).toBe(false);
+    applyLiveMessage(q, { type: "result", ok: true, data: { daemons: [] } });
+    expect(q.getQueryState(qk.sessions({}))?.isInvalidated).toBe(true);
+    applyLiveMessage(q, { type: "session.updated", daemon_id: "vpd_a", session: s("ses_9", 3) as never });
+    expect(mergeRecentSessions([]).map((x) => x.id)).toEqual(["ses_9"]);
+    forgetRecent();
   });
 });

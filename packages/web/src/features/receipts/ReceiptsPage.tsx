@@ -6,7 +6,7 @@ import {
   RiErrorWarningLine,
   RiReceiptLine,
 } from "@remixicon/react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Receipt, SourceView, VerifyView } from "@viewportai/console/client";
@@ -181,17 +181,22 @@ export function ReceiptsChainPage() {
   const source = receiptSources(sources.data).find((s) => s.id === sourceId);
   const chain = search.chain ?? tenantFilter;
   const verify = useVerify(sourceId, chain);
-  const receipts = useQuery({
+  // Pages of 500 with the server's `next` cursor; "Load more" asks for the following page.
+  const pages = useInfiniteQuery({
     queryKey: qk.receipts(sourceId, { kind: search.kind, approval: search.approval, by: search.by, chain }),
-    queryFn: () =>
-      client.sources.receipts(sourceId, {
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      client.sources.receiptsPage(sourceId, {
         ...(search.kind ? { kind: search.kind } : {}),
         ...(search.approval ? { approval_id: search.approval } : {}),
         ...(search.by ? { by: search.by } : {}),
         ...(chain ? { tenant: chain } : {}),
-        limit: 1000,
+        ...(pageParam ? { after: pageParam } : {}),
+        limit: 500,
       }),
+    getNextPageParam: (last) => last.next ?? undefined,
   });
+  const receipts = { ...pages, data: useMemo(() => pages.data?.pages.flatMap((p) => p.receipts), [pages.data]) };
   const filtered = useMemo(
     () =>
       filterReceipts(receipts.data ?? [], { tool: search.tool, status: search.status, range: search.range })
@@ -420,6 +425,22 @@ export function ReceiptsChainPage() {
           <EntryTable list={filtered} sourceId={sourceId} />
         )}
       </div>
+      {pages.hasNextPage && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-4 py-2 text-xs text-muted md:px-6">
+          <span>
+            {(receipts.data ?? []).length.toLocaleString("en-US")} entries loaded; filters apply to what is loaded.
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={pages.isFetchingNextPage}
+            onClick={() => void pages.fetchNextPage()}
+            data-testid="receipts-more"
+          >
+            Load more
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

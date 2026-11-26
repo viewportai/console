@@ -9,10 +9,23 @@ Status: **In development**. Nothing is published to npm or a container registry 
 
 ## Run it from source
 
-Node 22.13 or newer (`.nvmrc` names the version we use), pnpm through corepack:
+Console builds against its sibling packages from source. Node 22.13 or
+newer (`.nvmrc` names the version we use), pnpm through corepack. Check out these side by side, the same layout CI
+uses:
+
+| Path | Repository | Ref |
+|---|---|---|
+| `console/` | viewportai/console | main |
+| `core/` | viewportai/core | default branch |
+| `hitl/` | viewportai/hitl | default branch |
+| `_work/m5/daemon/` | viewportai/daemon | `m5/refactor` |
+| `evals-viewer/` | viewportai/evals | `viewer/main` (the web UI links `evals-viewer/viewer`) |
+
+Build each sibling first (`.github/workflows/ci.yml` has the exact commands: `pnpm run build` in `core/ts` and
+`hitl/ts`, `pnpm exec tsup` in the daemon, `pnpm --dir viewer run build` in `evals-viewer`). Then:
 
 ```bash
-git clone https://github.com/viewportai/console && cd console
+cd console
 make setup && make build
 node packages/console/dist/cli/bin.js
 #  Viewport Console  http://127.0.0.1:7071

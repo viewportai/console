@@ -527,6 +527,9 @@ export class Inbox {
       // H6: the gate says whether its redact hook changed the args. Edits replace the whole args, so they are offered
       // only when the gate says explicitly that nothing was redacted (an older gate that omits it gets none).
       can_edit: request.edits && request.redacted === false,
+      ...(request.answers.length > 0 && request.answers.length < 2
+        ? { answers: request.answers.filter((a): a is "approve" | "deny" => a === "approve" || a === "deny") }
+        : {}),
       status: "pending",
       answerable: source.reply_url !== undefined,
       ...(source.reply_url === undefined
@@ -680,6 +683,10 @@ export class Inbox {
     } else requireScope(principal, "approve");
     if (input.answer !== "approve" && input.answer !== "deny")
       throw new ConsoleError("console.invalid_request", "answer is approve or deny.");
+    if (item.answers && !item.answers.includes(input.answer))
+      throw new ConsoleError("console.invalid_request", `This approval takes only: ${item.answers.join(", ")}.`, {
+        details: { answers: item.answers },
+      });
     // A repeat of the same answer by the same principal returns the first one's outcome (DESIGN 3.7).
     const existing = this.o.db.get<OutboxRow>(
       "SELECT * FROM outbox WHERE item_key = ? AND principal = ? AND digest = ?",

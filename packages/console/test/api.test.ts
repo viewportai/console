@@ -39,6 +39,11 @@ describe("local sign-in and request checks (DESIGN 3.5, 11)", () => {
     const { session } = (await ok.json()) as { session: string };
     expect(session).toMatch(/^vcs_/);
     expect((await req(json({ token }, origin))).status).toBe(401);
+    // Guessing is rate-limited per peer: 10 failed attempts a minute (the reuse above was one), then 429.
+    for (let i = 0; i < 9; i++) expect((await req(json({ token: `guess${i}` }, origin))).status).toBe(401);
+    expect((await req(json({ token: "guess" }, origin))).status).toBe(429);
+    tc.clock.advance(61_000);
+    expect((await req(json({ token: "guess" }, origin))).status).toBe(401);
     const me = await tc.app.fetch(
       new Request("http://127.0.0.1:7071/api/v1/me", {
         headers: { authorization: `Bearer ${session}`, host: origin.host },
@@ -311,7 +316,7 @@ describe("adversarial: HITL hooks (DESIGN 11 row 9)", () => {
   });
 
   it("accepts a signed delivery once, drops links, and refuses forged, replayed, stale, oversized and unknown", async () => {
-    const { tc, sourceId, webhook } = await hitlSetup();
+    const { tc, admin, sourceId, webhook } = await hitlSetup();
     await using _ = tc;
     const post = async (body: string, headers: Record<string, string>, source = sourceId) =>
       tc.fetch(`/hooks/hitl/${source}`, {
@@ -360,6 +365,16 @@ describe("adversarial: HITL hooks (DESIGN 11 row 9)", () => {
       data: { ...JSON.parse(body).data, approval_id: "apr_9", tenant: "" },
     });
     expect((await post(empty, await standardWebhookHeaders(webhook.secret, "msg_8", now, empty))).status).toBe(400);
+    // An approver offered only "deny" can only deny from Console.
+    const denyOnly = JSON.stringify(request("apr_10", { answers: ["deny"] }));
+    const res = await post(denyOnly, await standardWebhookHeaders(webhook.secret, "msg_9", now, denyOnly));
+    const { key } = (await res.json()) as { key: string };
+    const only = tc.inbox.items().find((i) => i.key === key)!;
+    expect(only.answers).toEqual(["deny"]);
+    await expect(admin.inbox.answer(key, { answer: "approve", digest: only.digest })).rejects.toMatchObject({
+      code: "console.invalid_request",
+      details: { answers: ["deny"] },
+    });
   });
 
   it("retries an unreachable gate with the same bytes and message id, then records answer_undelivered and assumes nothing", async () => {

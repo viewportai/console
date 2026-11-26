@@ -2,8 +2,9 @@
 // reference, never by copy. Fails on: a fenced ts/tsx/js/python block in docs/; an <include> whose file is missing,
 // outside examples/, has no lang, or names a region the file does not mark; an em dash in README.md or docs/;
 // an .mdx page without title and description frontmatter; a broken relative link; a page missing from meta.json.
-// Adapted from viewportai/evals scripts/check-docs.mjs (that one also runs README blocks; Console's README only shows
-// shell commands and the 10-line quickstarts that the examples cover).
+// README.md is held to the same code rule: it shows shell commands only, and its code lives in examples/.
+// Fences are found indented or not, with backticks or tildes. A region must open, then close, in that order.
+// Adapted from viewportai/evals scripts/check-docs.mjs.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 
@@ -21,6 +22,22 @@ if (!existsSync(join(root, "docs"))) {
 }
 walk("docs");
 
+/** Whether `region` opens and a later `#endregion` closes it (nested regions closed in between are skipped). */
+function regionClosed(src, region) {
+  const lines = src.split("\n");
+  const start = lines.findIndex((l) => new RegExp(`^\\s*(//|#)\\s*#region ${region}\\s*$`).test(l));
+  if (start < 0) return false;
+  let depth = 0;
+  for (const l of lines.slice(start + 1)) {
+    if (/^\s*(\/\/|#)\s*#region\b/.test(l)) depth++;
+    else if (/^\s*(\/\/|#)\s*#endregion\b/.test(l)) {
+      if (depth === 0) return true;
+      depth--;
+    }
+  }
+  return false;
+}
+
 let failed = 0;
 let includes = 0;
 let pages = 0;
@@ -28,7 +45,8 @@ const fail = (msg) => {
   failed++;
   console.log(`FAIL ${msg}`);
 };
-const fence = /^```([\w-]*)([^\n]*)\n([\s\S]*?)^```$/gm;
+// An opening fence (``` or ~~~, any indent up to a list's), its info string, its body, the matching close.
+const fence = /^([ \t]*)(`{3,}|~{3,})[ \t]*([\w-]*)([^\n]*)\n([\s\S]*?)^[ \t]*\2[`~]*[ \t]*$/gm;
 const meta = JSON.parse(readFileSync(join(root, "docs", "meta.json"), "utf8"));
 const listed = new Set(meta.pages ?? []);
 
@@ -54,10 +72,10 @@ for (const file of files) {
     if (![base, `${base}.mdx`, join(base, "index.mdx")].some((c) => existsSync(c)))
       fail(`${file}: broken link ${m[1]}`);
   }
-  if (!file.startsWith("docs")) continue;
   for (const m of text.matchAll(fence))
-    if (["python", "py", "ts", "tsx", "typescript", "js", "javascript", "jsx"].includes(m[1]))
-      fail(`${file}: fenced ${m[1]} block; include it from examples/ with <include> instead`);
+    if (["python", "py", "ts", "tsx", "typescript", "js", "javascript", "jsx", "mjs"].includes(m[3].toLowerCase()))
+      fail(`${file}: fenced ${m[3]} block; include it from examples/ with <include> instead`);
+  if (!file.startsWith("docs")) continue;
   for (const m of prose.matchAll(/<include([^>]*)>([^<]+)<\/include>/g)) {
     includes++;
     const [target, region] = m[2].trim().split("#");
@@ -66,9 +84,8 @@ for (const file of files) {
     else if (!existsSync(abs)) fail(`${file}: include target missing: ${m[2]}`);
     else if (region) {
       const src = readFileSync(abs, "utf8");
-      const open = new RegExp(`^\\s*(//|#)\\s*#region ${region}\\s*$`, "m");
-      const close = /^\s*(\/\/|#)\s*#endregion\s*$/m;
-      if (!open.test(src) || !close.test(src)) fail(`${file}: region "${region}" not found in ${target}`);
+      if (!regionClosed(src, region))
+        fail(`${file}: region "${region}" not found, or not closed after it opens, in ${target}`);
     }
     if (!/\blang="[\w-]+"/.test(m[1])) fail(`${file}: include needs lang="...": ${m[2]}`);
   }

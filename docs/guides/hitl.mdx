@@ -48,3 +48,8 @@ anyone holding the secret could make. Prefer the console channel.
 To see every approval, including ones never delivered to Console, register the gate's store read-only:
 `{ kind: "hitl_store", path }` for SQLite or `{ dsn }` for Postgres (needs the optional `pg` package). Listing is
 filtered by tenant in the store's own query. Answering still goes through a channel.
+
+For Postgres, give Console its own database role that can only read. Grant `SELECT` on HITL's approval and receipt
+tables and nothing else; in particular, grant nothing on `hitl_secrets` (the store's redaction keys). Console never
+needs that key: redacted values arrive already masked (`[redacted hmac:...]`) and are shown as stored. For SQLite,
+Console opens the file read-only.

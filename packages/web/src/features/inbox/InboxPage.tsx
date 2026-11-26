@@ -8,8 +8,9 @@ import { Empty, ErrorState, Kbd, Pill, Segmented, SkeletonRows } from "../../com
 import { Visible } from "../../components/text";
 import { useApp } from "../../lib/app";
 import { isTyping, useNow } from "../../lib/hooks";
-import { daemonsQuery, type InboxMeta, inboxQuery, qk } from "../../lib/queries";
+import { daemonsQuery, type InboxMeta, inboxQuery, loadMoreInbox, qk } from "../../lib/queries";
 import { formatCountdown, relativeTime, remainingMs, urgency } from "../../lib/time";
+import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { InboxDetail } from "./InboxDetail";
 import { filterInbox, flatOrder, groupInbox, type InboxGroup, step } from "./model";
@@ -137,23 +138,29 @@ export function InboxPage() {
                 When an agent asks to run a tool, or a HITL gate asks a person, it lands here.
               </Empty>
             ) : (
-              <Empty icon={<RiInboxLine size={18} />} title="No recent answers">
-                Approvals decided in the last 90 days show here.
-              </Empty>
+              <>
+                <Empty icon={<RiInboxLine size={18} />} title="No recent answers">
+                  Approvals decided in the last 90 days show here.
+                </Empty>
+                {meta.data?.next && <LoadMore />}
+              </>
             )
           ) : (
-            groups.map((g) => (
-              <Group
-                key={g.source.id}
-                group={g}
-                daemon={g.source.kind === "daemon" ? daemonById.get(g.source.id) : undefined}
-                selectedKey={params.key}
-                onOpen={(key) => open(key)}
-                skewOf={skewOf}
-                onExpand={() => setExpanded((s) => new Set(s).add(g.source.id))}
-                recent={view === "recent"}
-              />
-            ))
+            <>
+              {groups.map((g) => (
+                <Group
+                  key={g.source.id}
+                  group={g}
+                  daemon={g.source.kind === "daemon" ? daemonById.get(g.source.id) : undefined}
+                  selectedKey={params.key}
+                  onOpen={(key) => open(key)}
+                  skewOf={skewOf}
+                  onExpand={() => setExpanded((s) => new Set(s).add(g.source.id))}
+                  recent={view === "recent"}
+                />
+              ))}
+              {view === "recent" && meta.data?.next && <LoadMore />}
+            </>
           )}
         </div>
         <div className="hidden items-center gap-3 border-t border-border px-4 py-2 text-[11.5px] text-muted md:flex">
@@ -196,6 +203,39 @@ export function InboxPage() {
           </Empty>
         )}
       </section>
+    </div>
+  );
+}
+
+/** Older decided items beyond the first page (the inbox pages with `next`). */
+function LoadMore() {
+  const { client } = useApp();
+  const queries = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  return (
+    <div className="p-3">
+      <Button
+        variant="secondary"
+        size="sm"
+        className="w-full"
+        loading={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await loadMoreInbox(client, queries);
+          } catch (e) {
+            setError(e);
+          } finally {
+            setBusy(false);
+          }
+        }}
+        data-testid="inbox-more"
+      >
+        Load older answers
+      </Button>
+      {error ? <ErrorState error={error} className="mt-2" /> : null}
     </div>
   );
 }

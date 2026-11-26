@@ -9,7 +9,8 @@ viewport-console [command] [options]
 
 With no command, `viewport-console` runs `serve`. Every other command talks to the running Console when one is
 running (it finds it through `<home>/server.json`). Otherwise it opens the home directly. The CLI authenticates with
-its own token in `<home>/cli-token` (0600), whose scopes are `read`, `control` and `admin`, never `approve`.
+its own token in `<home>/cli-token` (0600), whose scopes are `read`, `control` and `admin`, never `approve`. It can
+still mint a sign-in link (`open`), which signs in as the local admin, so treat the file as approve-equivalent.
 
 | Command | Does |
 |---|---|
@@ -22,6 +23,7 @@ its own token in `<home>/cli-token` (0600), whose scopes are `read`, `control` a
 | `sources` | List sources |
 | `sources add evals <dir>` | Register an Evals results directory |
 | `sources add receipts <path>` | Register a HITL receipts JSONL file |
+| `sources add trajectories <dir> [--name <n>]` | Register a directory of agent runs (core's JSONL store) |
 | `sources add hitl --name <n> [--reply-url <u>] [--webhook]` | Register a HITL gate; prints `VIEWPORT_HITL_CONSOLE_URL` once (or a webhook URL and secret with `--webhook`) |
 | `sources rm <source_id>` | Remove a source |
 | `tokens` | List named tokens |

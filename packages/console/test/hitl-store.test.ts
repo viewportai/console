@@ -24,7 +24,17 @@ describe("HITL stores, read-only (H2, H8)", () => {
     await log.append({ kind: "checkpoint", by: "ops" });
     await log.append({ kind: "approval_requested", approval_id: "apr_acme", tenant: "acme", by: "agent" });
     await log.append({ kind: "approval_requested", approval_id: "apr_globex", tenant: "globex", by: "agent" });
+    // HITL round 3: an operator clearing a taint is an operator_action like any other.
+    await log.operatorAction({ action: "history.clear_taint", by: "ops", target: "acme:session-1", tenant: "acme" });
     await writer.close();
+    // The store carries round 3's tables (hitl_secrets, hitl_taints); the read-only reader must not care.
+    const { DatabaseSync } = await import("node:sqlite");
+    const peek = new DatabaseSync(file, { readOnly: true });
+    const tables = (
+      peek.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]
+    ).map((t) => t.name);
+    peek.close();
+    expect(tables).toEqual(expect.arrayContaining(["hitl_secrets", "hitl_taints"]));
 
     await using tc = await createTestConsole();
     const admin = await tc.as("ada", "admin");
@@ -41,10 +51,14 @@ describe("HITL stores, read-only (H2, H8)", () => {
       query: { tenant: "globex" },
     });
     expect(filtered.approvals).toEqual([]);
-    expect((await admin.sources.receipts(source.id)).map((r) => r.approval_id ?? null).sort()).toEqual(
-      ["apr_acme", "apr_globex", null].sort(),
-    );
-    expect((await acme.sources.receipts(source.id)).map((r) => r.tenant)).toEqual(["acme"]);
+    const every = await admin.sources.receipts(source.id);
+    expect(every.map((r) => r.approval_id ?? null).sort()).toEqual(["apr_acme", "apr_globex", null, null].sort());
+    expect(every.find((r) => r.kind === "operator_action")).toMatchObject({
+      action: "history.clear_taint",
+      by: "ops",
+      tenant: "acme",
+    });
+    expect((await acme.sources.receipts(source.id)).map((r) => r.tenant)).toEqual(["acme", "acme"]);
     const verify = await admin.sources.verify(source.id);
     expect(verify.chains.map((c) => [c.chain, c.ok])).toEqual([
       [null, true],

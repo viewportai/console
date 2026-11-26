@@ -1,12 +1,13 @@
 import { QueryClient } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import { ConsoleClient, type InboxItem, type LiveMessage } from "@viewportai/console/client";
+import { ConsoleApiError, ConsoleClient, type InboxItem, type LiveMessage } from "@viewportai/console/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ErrorState } from "../src/components/kit";
 import { SESSION_STATUS, SessionStatus } from "../src/components/status";
-import { createClient, isUnauthorized, measureServerOffset } from "../src/lib/app";
+import { createClient, isUnauthorized, measureServerOffset, retryDelay, shouldRetry } from "../src/lib/app";
 import { LiveHub } from "../src/lib/live";
 import { notifyApproval, notifyState, setFavicon, setNotify } from "../src/lib/notify";
-import { inboxQuery, qk } from "../src/lib/queries";
+import { inboxQuery, loadMoreInbox, qk } from "../src/lib/queries";
 import { clearSessionToken, readSessionToken, takeFragmentParams, writeSessionToken } from "../src/lib/session-token";
 import { applyTheme, readThemePref, resolveTheme } from "../src/lib/theme";
 import { item } from "./fixtures";
@@ -136,7 +137,7 @@ describe("queries and the client", () => {
     const q = new QueryClient();
     const items = await q.fetchQuery(inboxQuery(client, q));
     expect(items[0]).not.toHaveProperty("approve");
-    expect(q.getQueryData(qk.inboxMeta)).toEqual({ counts: { vpd_a: 1 }, clock_skew_ms: { vpd_a: 250 } });
+    expect(q.getQueryData(qk.inboxMeta)).toEqual({ counts: { vpd_a: 1 }, clock_skew_ms: { vpd_a: 250 }, next: null });
   });
   it("measures the server offset from /health, and survives a failure", async () => {
     const date = new Date(Date.now() + 60_000).toUTCString();
@@ -238,5 +239,55 @@ describe("browser storage and chrome", () => {
     }
     const { container } = render(<SessionStatus session={{ status: "exited", exit_code: 2 } as never} />);
     expect(container.textContent).toBe("exited 2");
+  });
+});
+
+describe("rate limits and paging", () => {
+  it("retries a 429 gently, a 4xx never, a 5xx or network error a little", () => {
+    const limited = new ConsoleApiError(429, "console.rate_limited", "slow down");
+    expect(shouldRetry(0, limited)).toBe(true);
+    expect(shouldRetry(5, limited)).toBe(false);
+    expect(shouldRetry(0, new ConsoleApiError(403, "console.forbidden", "no"))).toBe(false);
+    expect(shouldRetry(1, new ConsoleApiError(503, "console.unavailable", "x"))).toBe(true);
+    expect(shouldRetry(2, new TypeError("fetch failed"))).toBe(false);
+    expect(retryDelay(0)).toBe(1000);
+    expect(retryDelay(10)).toBe(15_000);
+  });
+  it("shows a 429 as a calm busy state with a retry, not an error", () => {
+    let retried = 0;
+    const { container, getByText } = render(
+      <ErrorState error={new ConsoleApiError(429, "console.rate_limited", "x")} retry={() => retried++} />,
+    );
+    expect(container.querySelector('[data-state="rate-limited"]')).toBeTruthy();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    getByText("Try now").click();
+    expect(retried).toBe(1);
+  });
+  it("loads older inbox items with the next cursor and merges them", async () => {
+    const seen: string[] = [];
+    const client = new ConsoleClient({
+      url: "http://c.test",
+      token: "t",
+      fetch: (async (input: RequestInfo | URL) => {
+        seen.push(new URL(String(input)).search);
+        return new Response(
+          JSON.stringify({
+            items: [item({ key: "old", status: "approved" }), item({ key: "a" })],
+            next: null,
+            counts: {},
+            clock_skew_ms: {},
+          }),
+        );
+      }) as never,
+    });
+    const q = new QueryClient();
+    q.setQueryData(qk.inbox, [item({ key: "a" })]);
+    await loadMoreInbox(client, q); // no cursor: nothing to load
+    expect(seen).toEqual([]);
+    q.setQueryData(qk.inboxMeta, { counts: {}, clock_skew_ms: {}, next: "c1" });
+    await loadMoreInbox(client, q);
+    expect(seen).toEqual(["?limit=500&after=c1"]);
+    expect(q.getQueryData<InboxItem[]>(qk.inbox)?.map((i) => i.key)).toEqual(["a", "old"]);
+    expect(q.getQueryData<{ next: string | null }>(qk.inboxMeta)?.next).toBeNull();
   });
 });

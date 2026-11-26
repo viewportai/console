@@ -25,6 +25,9 @@ Console asks the local `tailscaled` (LocalAPI `whois`, over `/var/run/tailscale/
 tailscale serve --bg 7071
 ```
 
+Do not set `auth.default_role` in Tailscale mode: tagged devices (servers, CI runners) resolve to the login
+`tagged-devices`, so every tagged machine on the tailnet would get that role. List users explicitly.
+
 ## Cloudflare Access
 
 ```yaml

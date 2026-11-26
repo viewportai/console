@@ -31,7 +31,11 @@ const ApprovalRequestSchema = z.object({
   approver: z.string().min(1).max(256),
   to: z.string().nullable().default(null),
   edits: z.boolean().default(false),
-  answers: z.array(z.string()).default(["approve", "deny"]),
+  // The answers this approver may give (hitl `ApprovalRequest.answers`); Console offers only these.
+  answers: z
+    .array(z.enum(["approve", "deny"]))
+    .min(1)
+    .default(["approve", "deny"]),
   redacted: z.boolean().optional(),
   call_id: z.string().max(256).optional(),
 });
@@ -136,8 +140,8 @@ export class HitlHooks {
       const parsed = ApprovalRequestSchema.safeParse(envelope.data);
       if (!parsed.success) return json(400, { code: "console.invalid_request", message: "Not an approval request." });
       // Signed approve and deny links are bearer credentials: never stored, never rendered (DESIGN 6.1, 11 row 10).
-      const { to: _to, answers: _answers, ...request_ } = parsed.data;
-      const item = this.inbox.upsertHitl(source, { ...request_, to: null, answers: [] } as HitlApprovalRequest);
+      const { to: _to, ...request_ } = parsed.data;
+      const item = this.inbox.upsertHitl(source, { ...request_, to: null } as HitlApprovalRequest);
       return json(200, { ok: true, key: item.key });
     }
     if (envelope.type === "approval.decided") {

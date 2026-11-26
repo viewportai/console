@@ -127,7 +127,7 @@ export class LiveConnection {
   async #refresh(): Promise<void> {
     if (this.#closed || !this.deps.auth) return;
     const fresh = await this.deps.auth.refresh(this.#principal);
-    if (!fresh || !fresh.scopes.has("read")) {
+    if (!fresh?.scopes.has("read")) {
       this.close(4001, "console.unauthorized");
       return;
     }

@@ -24,7 +24,7 @@ import { hasBidi } from "../../lib/visible";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { type ConversationRow, foldConversation } from "../sessions/model";
-import { answerBlock, newestCopy, nextAfter, upsertItem } from "./model";
+import { allowedAnswers, answerBlock, newestCopy, nextAfter, restrictionNote, upsertItem } from "./model";
 
 type Armed = "approve" | "deny" | null;
 type Outcome = { result: AnswerResult } | { error: unknown };
@@ -85,9 +85,12 @@ export function InboxDetail({
     : undefined;
   const expired = item?.status === "pending" && ms <= 0;
   const answerable = !!item && !block && !expired && !busy;
+  const allowed = item ? allowedAnswers(item) : [];
+  const mayApprove = allowed.includes("approve");
+  const mayDeny = allowed.includes("deny");
 
   const send = async (answer: "approve" | "deny", editedArgs?: unknown) => {
-    if (!item || !answerable) return;
+    if (!item || !answerable || !allowed.includes(answer)) return;
     setBusy(true);
     setOutcome(null);
     const orderBefore = [...order];
@@ -144,13 +147,13 @@ export function InboxDetail({
       }
       if (isTyping(e.target)) return;
       if (!answerable) return;
-      if (e.key === "a") {
+      if (e.key === "a" && mayApprove) {
         e.preventDefault();
         setArmed("approve");
-      } else if (e.key === "d") {
+      } else if (e.key === "d" && mayDeny) {
         e.preventDefault();
         setArmed("deny");
-      } else if (e.key === "e" && item?.can_edit) {
+      } else if (e.key === "e" && item?.can_edit && mayApprove) {
         e.preventDefault();
         setEditing(true);
       } else if (e.key === "Enter" && armed) {
@@ -396,13 +399,18 @@ export function InboxDetail({
                 />
                 Then open the next one
               </label>
+              {restrictionNote(item) && (
+                <p className="w-full text-xs text-muted sm:order-last" data-testid="answer-restriction">
+                  {restrictionNote(item)}
+                </p>
+              )}
               <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
                 {armed && (
                   <span className="hidden text-xs text-muted lg:inline">
                     <Kbd>↵</Kbd> to {armed}, <Kbd>esc</Kbd> to cancel
                   </span>
                 )}
-                {item.can_edit && (
+                {item.can_edit && mayApprove && (
                   <Button variant="ghost" size="sm" onClick={() => setEditing(true)} disabled={!answerable}>
                     <RiEditLine size={15} /> Edit{" "}
                     <span className="hidden sm:inline">
@@ -410,39 +418,43 @@ export function InboxDetail({
                     </span>
                   </Button>
                 )}
-                <Button
-                  variant={armed === "deny" ? "danger" : "secondary"}
-                  size="md"
-                  className="flex-1 sm:flex-none"
-                  onClick={() => void send("deny")}
-                  onFocus={() => armed === "approve" && setArmed(null)}
-                  loading={busy && armed !== "approve"}
-                  disabled={!answerable}
-                  data-armed={armed === "deny" || undefined}
-                >
-                  <RiCloseLine size={16} /> Deny{" "}
-                  <span className="hidden sm:inline">
-                    <Kbd>d</Kbd>
-                  </span>
-                </Button>
-                <Button
-                  variant="primary"
-                  size="md"
-                  className={cn(
-                    "flex-1 sm:flex-none",
-                    armed === "approve" && "ring-2 ring-ink/30 ring-offset-2 ring-offset-surface",
-                  )}
-                  onClick={() => void send("approve")}
-                  onFocus={() => armed === "deny" && setArmed(null)}
-                  loading={busy && armed === "approve"}
-                  disabled={!answerable}
-                  data-armed={armed === "approve" || undefined}
-                >
-                  <RiCheckLine size={16} /> Approve{" "}
-                  <span className="hidden sm:inline">
-                    <Kbd>a</Kbd>
-                  </span>
-                </Button>
+                {mayDeny && (
+                  <Button
+                    variant={armed === "deny" ? "danger" : "secondary"}
+                    size="md"
+                    className="flex-1 sm:flex-none"
+                    onClick={() => void send("deny")}
+                    onFocus={() => armed === "approve" && setArmed(null)}
+                    loading={busy && armed !== "approve"}
+                    disabled={!answerable}
+                    data-armed={armed === "deny" || undefined}
+                  >
+                    <RiCloseLine size={16} /> Deny{" "}
+                    <span className="hidden sm:inline">
+                      <Kbd>d</Kbd>
+                    </span>
+                  </Button>
+                )}
+                {mayApprove && (
+                  <Button
+                    variant="primary"
+                    size="md"
+                    className={cn(
+                      "flex-1 sm:flex-none",
+                      armed === "approve" && "ring-2 ring-ink/30 ring-offset-2 ring-offset-surface",
+                    )}
+                    onClick={() => void send("approve")}
+                    onFocus={() => armed === "deny" && setArmed(null)}
+                    loading={busy && armed === "approve"}
+                    disabled={!answerable}
+                    data-armed={armed === "approve" || undefined}
+                  >
+                    <RiCheckLine size={16} /> Approve{" "}
+                    <span className="hidden sm:inline">
+                      <Kbd>a</Kbd>
+                    </span>
+                  </Button>
+                )}
               </div>
             </div>
           )}

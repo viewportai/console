@@ -9,7 +9,7 @@ import type {
 } from "@viewportai/console/client";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { upsertItem } from "../features/inbox/model";
-import { qk } from "./queries";
+import { qk, rememberItem, rememberSession } from "./queries";
 
 /**
  * One WebSocket per tab (`/api/v1/live`, DESIGN 5.2), authenticated with a single-use ticket. The inbox and daemons
@@ -159,10 +159,15 @@ export function applyLiveMessage(
         for (const item of data.items!) list = upsertItem(list, item);
         return list;
       });
-    if (data.daemons) queries.setQueryData(qk.daemons, data.daemons);
+    if (data.daemons) {
+      queries.setQueryData(qk.daemons, data.daemons);
+      // The daemons topic carries session pushes from now on; reconcile the lists read before it was active.
+      void queries.invalidateQueries({ queryKey: ["sessions"] });
+    }
     return;
   }
   if (message.type === "inbox.updated") {
+    rememberItem(message.item);
     const before = queries.getQueryData<InboxItem[]>(qk.inbox);
     const known = before?.find((i) => i.key === message.item.key);
     queries.setQueryData<InboxItem[]>(qk.inbox, (old) => upsertItem(old ?? [], message.item));
@@ -185,6 +190,7 @@ export function applyLiveMessage(
   }
   if (message.type === "session.updated") {
     const session: SessionView = { ...message.session, daemon_id: message.daemon_id };
+    rememberSession(session);
     queries.setQueriesData<{ sessions: SessionView[]; more: boolean }>({ queryKey: ["sessions"] }, (old) => {
       if (!old) return old;
       const i = old.sessions.findIndex((s) => s.daemon_id === session.daemon_id && s.id === session.id);

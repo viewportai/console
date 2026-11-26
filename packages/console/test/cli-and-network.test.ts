@@ -71,6 +71,11 @@ describe("viewport-console CLI", () => {
     expect(added.out.lines.join("\n")).toMatch(/VIEWPORT_HITL_CONSOLE_URL=http:\/\/hsrc_/);
     expect((await run("sources")).out.lines.some((l) => l.includes("refunds"))).toBe(true);
     expect((await run("sources", "add", "nope")).code).toBe(2);
+    const trajectoriesDir = path.join(home, "trajectories");
+    fs.mkdirSync(trajectoriesDir);
+    const traj = await run("sources", "add", "trajectories", trajectoriesDir, "--name", "runs");
+    expect(traj.code).toBe(0);
+    expect(traj.out.lines[0]).toMatch(/^\S+\s+trajectories\s+runs$/);
     const token = await run("tokens", "add", "ci", "--scopes", "read,control");
     expect(token.out.lines[0]).toMatch(/^vct_ci_/);
     expect((await run("tokens")).out.lines.join("\n")).toContain("ci");
@@ -92,6 +97,21 @@ describe("viewport-console CLI", () => {
     await daemon.close();
   });
 
+  it("never writes a sign-in link when serving for `up` (its output is console.log)", async () => {
+    const home = scratch(".vpc-nolink-");
+    let stop: () => void = () => {};
+    const out = io({
+      consoleOptions: { network: inProcessNetwork(), identityVault: memoryVault(), port: 0 },
+      untilSignal: () => new Promise<void>((r) => (stop = r)),
+    });
+    const running = runCli(["--home", home, "serve", "--no-link", "--no-pair", "--no-sources"], out);
+    await until(() => out.lines.some((l) => l.startsWith("Sign in:")) || undefined);
+    expect(out.lines.join("\n")).not.toMatch(/login#t=/);
+    expect(out.lines).toContain("Sign in: run `viewport-console open`.");
+    stop();
+    expect(await running).toBe(0);
+  });
+
   it("serves in the foreground, pairs the local daemon, adds default sources and prints a sign-in link", async () => {
     const home = scratch(".vpc-serve-");
     const cwd = scratch(".vpc-cwd-");
@@ -109,6 +129,7 @@ describe("viewport-console CLI", () => {
     });
     const running = runCli(["--home", home], out);
     await until(() => out.lines.some((l) => l.startsWith("Sign in:")) || undefined);
+    expect(out.lines.find((l) => l.startsWith("Sign in:"))).toMatch(/^Sign in: http/);
     expect(out.lines[0]).toMatch(/^Viewport Console\s+http:\/\/127\.0\.0\.1:\d+/);
     expect(out.lines.some((l) => l.startsWith("Paired this machine's daemon  local-box"))).toBe(true);
     expect(out.lines).toContain("Showing ./.viewport/evals/runs");

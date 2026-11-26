@@ -74,7 +74,9 @@ describe("review: secrets at rest (M5)", () => {
     const stored: { value?: string } = {};
     const keychain = {
       getPassword: async () => stored.value ?? null,
-      setPassword: async (v: string) => void (stored.value = v),
+      setPassword: async (v: string) => {
+        stored.value = v;
+      },
     };
     const moved = await loadOrCreateReviewKey(db, box, keychain);
     expect(moved.publicKeyText).toBe(fromDb.publicKeyText);

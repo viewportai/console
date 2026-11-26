@@ -147,3 +147,17 @@ export function filterInbox<T extends InboxItem>(
       (f.view === "pending" ? i.status === "pending" : i.status !== "pending"),
   );
 }
+
+/** The answers an item takes: all of them unless the gate restricts this delivery (hitl `answers`). */
+export function allowedAnswers(item: Pick<InboxItem, "answers">): ("approve" | "deny")[] {
+  return item.answers && item.answers.length > 0 ? item.answers : ["approve", "deny"];
+}
+
+/** Why one answer is missing, in plain words, or undefined when both are offered. */
+export function restrictionNote(item: Pick<InboxItem, "answers">): string | undefined {
+  const allowed = allowedAnswers(item);
+  if (allowed.length === 2) return undefined;
+  return allowed[0] === "deny"
+    ? "The gate's rule lets this approver deny only; approving needs another approver."
+    : "The gate's rule lets this approver approve only; denying is left to another approver.";
+}

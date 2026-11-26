@@ -139,3 +139,36 @@ describe("error bodies that are not JSON", () => {
     await expect(client(500, "null").me()).rejects.toMatchObject({ code: "console.internal" });
   });
 });
+
+describe("paging cursors", () => {
+  it("returns next for the inbox and for receipts, and passes it back as after", async () => {
+    const seen: string[] = [];
+    const client = new ConsoleClient({
+      url: "http://c.test",
+      token: "t",
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        seen.push(url.pathname + url.search);
+        if (url.pathname === "/api/v1/inbox")
+          return new Response(
+            JSON.stringify({
+              items: [],
+              next: url.searchParams.get("after") ? null : "c1",
+              counts: {},
+              clock_skew_ms: {},
+            }),
+          );
+        return new Response(JSON.stringify({ receipts: [], next: "r2" }));
+      }) as never,
+    });
+    expect((await client.inbox.query({ status: "approved" })).next).toBe("c1");
+    expect((await client.inbox.query({ status: "approved", after: "c1" })).next).toBeNull();
+    expect(await client.sources.receiptsPage("console", { after: "r1", limit: 50 })).toEqual({
+      receipts: [],
+      next: "r2",
+    });
+    expect(await client.receipts.list()).toEqual([]);
+    expect(seen).toContain("/api/v1/inbox?status=approved&after=c1");
+    expect(seen).toContain("/api/v1/sources/console/receipts?after=r1&limit=50");
+  });
+});

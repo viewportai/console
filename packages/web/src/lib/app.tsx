@@ -71,3 +71,16 @@ export function describeError(error: unknown): { code: string; message: string; 
   if (error instanceof Error) return { code: "error", message: error.message };
   return { code: "error", message: String(error) };
 }
+
+/**
+ * Query retries: a 429 (`console.rate_limited`, a per-principal read limit) is retried gently with backoff; other
+ * 4xx answers are final; transport and 5xx errors retry a little.
+ */
+export function shouldRetry(count: number, error: unknown): boolean {
+  const { code, status } = describeError(error);
+  if (code === "console.rate_limited" || status === 429) return count < 5;
+  return status !== undefined && status < 500 ? false : count < 2;
+}
+
+/** Backoff between retries: 1 s, 2 s, 4 s, up to 15 s. */
+export const retryDelay = (count: number): number => Math.min(15_000, 1000 * 2 ** count);

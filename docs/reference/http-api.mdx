@@ -50,7 +50,7 @@ Controlling or answering on a daemon also needs Console's pairing on that daemon
 
 | Route | Needs | Does |
 |---|---|---|
-| `GET /api/v1/inbox?status&source_id&tenant` | | Items, with counts per source and each daemon's clock skew |
+| `GET /api/v1/inbox?status&source_id&tenant&limit&after` | | A page of items you may see (`next` continues it), with pending counts per source and each daemon's clock skew |
 | `GET /api/v1/inbox/:key` | | One item, as seen by you (`answered_by_you` is per person) |
 | `POST /api/v1/inbox/:key/answer {answer, digest, reason?, message?, edited_args?}` | approve | `{ outcome, item, error? }`: `decided`, `accepted`, `sending`, `conflict`, `rejected`, `failed` |
 
@@ -63,7 +63,7 @@ Controlling or answering on a daemon also needs Console's pairing on that daemon
 | `DELETE /api/v1/sources/:source_id` | admin | Remove |
 | `POST /api/v1/sources/:source_id/rotate-secret` | admin | New HITL credentials |
 | `GET /api/v1/sources/:source_id/files/<path>` | | Evals results files, read-only, `Range` supported |
-| `GET /api/v1/sources/:source_id/receipts?kind&approval_id&by&after_seq&limit&tenant` | | Receipts of every chain you may see |
+| `GET /api/v1/sources/:source_id/receipts?kind&approval_id&by&after&limit&tenant` | | A page of receipts across every chain you may see; `next` is the cursor for `after`. With `tenant` (one chain), `after_seq` also works |
 | `GET /api/v1/sources/:source_id/verify?tenant` | | `{ ok, count, head, error?, chains[], anchor_checked, command }` |
 | `POST /api/v1/receipts/anchor` | admin | The chain head (also appended to `receipts.anchor_to`) |
 | `GET /api/v1/sources/:source_id/approvals?status&tenant&before&limit` | | A HITL store's approvals, read-only |
@@ -77,8 +77,9 @@ trajectory store (use a JSONL trajectory directory), or a HITL Postgres store wi
 
 | Route | Needs | Does |
 |---|---|---|
-| `GET /api/v1/tokens`, `POST /api/v1/tokens {name, scopes, tenants?}`, `DELETE /api/v1/tokens/:name` | admin | Named tokens, shown once |
-| `GET /api/v1/users`, `PUT /api/v1/users/:id {role, tenants?}` | admin | Users and roles |
+| `GET /api/v1/tokens`, `POST /api/v1/tokens {name, scopes, tenants?}`, `DELETE /api/v1/tokens/:name` | admin | Named tokens, shown once. A token never gets a scope its creator lacks |
+| `GET /api/v1/users`, `PUT /api/v1/users/:id {role, tenants?}`, `DELETE /api/v1/users/:id` | admin | Users and roles. Removing a user ends their sessions; users removed from `console.yaml` are removed on start |
+| `POST /api/v1/auth/revoke-sessions {user_id?}` | admin | End every session, or one user's. Sessions also end 7 days idle or 30 days after sign-in. Live sockets re-check within 30 seconds and close on revoke |
 | `GET /api/v1/identity` | | Console's peer id, fingerprint and key storage |
 | `GET /api/v1/doctor` | admin | Protections and warnings |
 

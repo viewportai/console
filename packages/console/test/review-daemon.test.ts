@@ -35,6 +35,10 @@ describe("review: answers never wait behind reads (M3)", () => {
   it("keeps a priority lane for approval.respond and control when reads fill the normal lane", async () => {
     await using tc = await createTestConsole();
     const resolved: string[] = [];
+    const answer = (type: string) => {
+      resolved.push(type);
+      return { approval_id: "apr_00000000000000000000000001", decision: "allow", resolved_by: "local" };
+    };
     const transport: DaemonTransport = {
       state: { status: "online", path: "direct" },
       open: async () => {},
@@ -54,12 +58,7 @@ describe("review: answers never wait behind reads (M3)", () => {
                   ? { at: new Date(tc.clock.now()).toISOString() }
                   : body.type === "sessions.list"
                     ? { sessions: [], more: false }
-                    : (resolved.push(body.type),
-                      {
-                        approval_id: "apr_00000000000000000000000001",
-                        decision: "allow",
-                        resolved_by: "local",
-                      })) as never,
+                    : answer(body.type)) as never,
             ),
       onPush: () => () => {},
       onState: () => () => {},
@@ -108,6 +107,10 @@ describe("review: approval.get is bounded (LOW)", () => {
     const { MAX_APPROVAL_BYTES, MAX_APPROVAL_CHUNKS } = await import("../src/daemons/hub.js");
     const digest = `sha256:${"a".repeat(64)}`;
     let calls = 0;
+    const chunkOf = (total: number, chunk: string, more: boolean) => {
+      calls++;
+      return { action_digest: digest, total_bytes: total, chunk_b64: chunk, more };
+    };
     const make = (total: number, chunk: string, more: boolean): DaemonTransport => ({
       state: { status: "online", path: "direct" },
       open: async () => {},
@@ -125,7 +128,7 @@ describe("review: approval.get is bounded (LOW)", () => {
               ? { at: new Date(tc.clock.now()).toISOString() }
               : body.type === "sessions.list"
                 ? { sessions: [], more: false }
-                : (calls++, { action_digest: digest, total_bytes: total, chunk_b64: chunk, more })) as never,
+                : chunkOf(total, chunk, more)) as never,
         ),
       onPush: () => () => {},
       onState: () => () => {},

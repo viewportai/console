@@ -30,6 +30,8 @@ export interface InboxItem {
   requested_at?: string;
   expires_at: string;
   can_edit: boolean;
+  /** The answers this item takes; absent means both. A HITL approver may be offered only one (hitl `answers`). */
+  answers?: ("approve" | "deny")[];
   status: InboxStatus;
   /** HITL quorum, when known. */
   progress?: { approvals: number; required: number };
