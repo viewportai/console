@@ -1,0 +1,198 @@
+@import "./ui/tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  html,
+  body {
+    background: hsl(var(--bg));
+    color: hsl(var(--ink));
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+  #root {
+    min-height: 100dvh;
+  }
+  :focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  ::selection {
+    background: hsl(var(--ink) / 0.14);
+  }
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+  /* The code theme (src/ui/code-theme.ts) applied as variables by lib/theme.ts. */
+  :root {
+    --code-ink: #232420;
+    --code-key: #66665f;
+    --code-lit: #8a4f12;
+    --code-dim: #8f8f88;
+  }
+}
+
+@layer components {
+  /* Ruled tables with the docs' density (DESIGN 9.3). */
+  .vt {
+    @apply w-full border-collapse text-sm;
+  }
+  .vt th {
+    @apply h-8 border-b border-border px-3 text-left text-xs font-medium text-muted whitespace-nowrap;
+  }
+  .vt td {
+    @apply h-10 border-b border-border px-3 align-middle;
+  }
+  .vt tbody tr {
+    @apply transition-colors;
+  }
+  .vt tbody tr[data-link]:hover {
+    @apply bg-surface-2/60 cursor-pointer;
+  }
+  .vt tbody tr:last-child td {
+    @apply border-b-0;
+  }
+
+  .kbd {
+    @apply inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm border border-border-strong/70 bg-surface px-1 font-mono text-[10.5px] leading-none text-muted;
+  }
+
+  .field {
+    @apply h-9 w-full rounded-md border border-border-strong/80 bg-surface px-3 text-sm text-ink placeholder:text-faint outline-none transition-shadow focus:border-ink/50 focus:shadow-focus disabled:opacity-60;
+  }
+  textarea.field {
+    @apply h-auto py-2 leading-relaxed;
+  }
+  .label {
+    @apply mb-1.5 block text-xs font-medium text-muted;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-[7px] py-[3px] text-[11.5px] leading-none;
+  }
+  .pill[data-tone="ok"] {
+    @apply border-success-line bg-success-soft text-success-ink;
+  }
+  .pill[data-tone="warn"] {
+    @apply border-warning-line bg-warning-soft text-warning-ink;
+  }
+  .pill[data-tone="danger"] {
+    @apply border-danger-line bg-danger-soft text-danger-ink;
+  }
+  .pill[data-tone="info"] {
+    @apply border-info-line bg-info-soft text-info-ink;
+  }
+  .pill[data-tone="muted"] {
+    @apply border-border bg-transparent text-muted;
+  }
+
+  .dot {
+    @apply inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-muted;
+  }
+  .dot[data-tone="ok"] {
+    @apply bg-success;
+  }
+  .dot[data-tone="warn"] {
+    @apply bg-warning;
+  }
+  .dot[data-tone="danger"] {
+    @apply bg-danger;
+  }
+  .dot[data-tone="info"] {
+    @apply bg-info;
+  }
+  .dot[data-tone="off"] {
+    @apply bg-transparent shadow-[inset_0_0_0_1px_hsl(var(--muted))];
+  }
+  .dot[data-pulse] {
+    animation: dot-pulse 1.6s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot[data-pulse] {
+      animation: none;
+    }
+  }
+
+  /* An invisible or control character made visible (DESIGN 6.4, 11 row 3). */
+  .hidden-char {
+    @apply mx-px inline-flex items-center rounded-[2px] border border-danger-line bg-danger-soft px-1 align-baseline font-mono text-[0.85em] leading-[1.25] text-danger-ink;
+  }
+
+  .json {
+    color: var(--code-ink);
+    @apply font-mono text-[12px] leading-[1.6];
+  }
+  .json .k {
+    color: var(--code-key);
+  }
+  .json .s,
+  .json .n,
+  .json .b {
+    color: var(--code-lit);
+  }
+  .json .p {
+    color: var(--code-dim);
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border-strong)) transparent;
+  }
+
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@keyframes dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* xterm: the container fills its box; colors come from the theme option. */
+.term-host .xterm {
+  height: 100%;
+  padding: 10px 0 10px 16px;
+}
+@media (min-width: 768px) {
+  .term-host .xterm {
+    padding-left: 24px;
+  }
+}
+.term-host .xterm-viewport {
+  /* biome-ignore lint/complexity/noImportantStyles: xterm sets the viewport background from JS */
+  background: transparent !important;
+}
+
+dialog.vdialog {
+  @apply m-auto w-[min(560px,calc(100vw-32px))] rounded-lg border border-border bg-surface p-0 text-ink shadow-pop;
+}
+dialog.vdialog::backdrop {
+  background: hsl(var(--ink) / 0.28);
+}
+.dark dialog.vdialog::backdrop {
+  background: hsl(0 0% 0% / 0.55);
+}

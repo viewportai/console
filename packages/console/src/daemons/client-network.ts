@@ -47,7 +47,7 @@ export interface ClientNetworkOptions {
   store: PairedDaemonStore;
   /** Sent in handshake message 1. */
   client?: { name: string; version: string };
-  /** The daemon home of the daemon running as this OS user. Default `~/.viewport/daemon` (`VIEWPORT_HOME`). */
+  /** The daemon home of the daemon running as this OS user. Default `VIEWPORT_HOME`, else `~/.viewport/daemon`. */
   daemonHome?: string;
   /** SSRF guard resolver (DESIGN 4.2). */
   lookup?: Lookup;

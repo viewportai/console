@@ -35,6 +35,8 @@ const REJECTION_MESSAGES: Record<string, string> = {
   "hitl.expired": "The approval expired at the gate.",
   "hitl.edits_redacted": "Edits are not allowed on redacted arguments.",
   "hitl.not_found": "The gate does not know this approval.",
+  "hitl.too_large":
+    "The gate refused the answer as too large (its body limit is 1,000,000 bytes); shorten the reason or the edited args.",
 };
 
 /** How often pending console-channel items pull their status from the gate (H7). */
@@ -1006,6 +1008,11 @@ export class Inbox {
         message: String((error as Error).message ?? error),
       });
     }
+    if (response.status === 413)
+      return this.#hitlRejected(row, stored, {
+        code: "hitl.too_large",
+        message: "The gate refused the answer as too large.",
+      });
     if (response.status === 404)
       return this.#hitlRejected(row, stored, {
         code: "hitl.not_found",

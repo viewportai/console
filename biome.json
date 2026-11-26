@@ -2,23 +2,87 @@
   "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "files": {
     "includes": [
+      "scripts/*.mjs",
+      "examples/ts/*.json",
+      "examples/ts/**/*.ts",
       "packages/console/src/**",
       "packages/console/test/**",
       "packages/console/*.ts",
       "packages/console/*.json",
       "*.json",
+      "packages/web/src/**",
+      "packages/web/test/**",
+      "packages/web/e2e/**",
+      "packages/web/*.ts",
+      "packages/web/*.js",
+      "packages/web/*.json",
+      "!packages/web/src/ui",
+      "!packages/web/e2e/fixtures",
       "!**/node_modules",
       "!**/dist",
-      "!**/coverage"
+      "!**/coverage",
+      "!examples/ts/browse-eval-run/results"
     ]
   },
-  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "formatter": {
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120
+  },
   "linter": {
     "rules": {
       "preset": "recommended",
-      "style": { "noNonNullAssertion": "off" },
-      "suspicious": { "noExplicitAny": "error" }
+      "style": {
+        "noNonNullAssertion": "off"
+      },
+      "suspicious": {
+        "noExplicitAny": "error"
+      }
     }
   },
-  "assist": { "actions": { "source": { "organizeImports": "on" } } }
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/web/**"],
+      "linter": {
+        "rules": {
+          "security": {
+            "noDangerouslySetInnerHtml": "error",
+            "noDangerouslySetInnerHtmlWithChildren": "error"
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "eval": "Never evaluate strings: the CSP forbids it and agent text must never run."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/web/**/*.css"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noUnknownAtRules": "off"
+          }
+        }
+      }
+    }
+  ],
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  }
 }

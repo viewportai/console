@@ -216,7 +216,10 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       options.network ??
       clientNetwork({
         store: registry.pairedDaemonStore(() => identity.peerId),
-        ...(config.daemon.home ? { daemonHome: config.daemon.home } : {}),
+        // The daemon on this machine: `daemon.home` in config, else VIEWPORT_HOME (the daemon's own override).
+        ...((config.daemon.home ?? env.VIEWPORT_HOME)
+          ? { daemonHome: (config.daemon.home ?? env.VIEWPORT_HOME)! }
+          : {}),
       });
     const hub = new DaemonHub({
       network,
@@ -236,8 +239,12 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     });
     const chain = new ConsoleChain(db, clock, ids);
     const origins = originsFor(config.port, config.public_url);
+    // Where gates and links reach Console: `public_url`, else the bound address (the port may be ephemeral).
+    let boundUrl: string | undefined;
     const baseUrl = () =>
-      config.public_url ?? `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
+      config.public_url ??
+      boundUrl ??
+      `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
     let reviewKeyPromise: Promise<ReviewKey> | undefined;
     const reviewKey = () => (reviewKeyPromise ??= loadOrCreateReviewKey(db, box));
     const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey);
@@ -309,6 +316,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
             `Local mode binds loopback only; ${host} is not. Use a proxy auth mode (DESIGN 3.4).`,
           );
         listening = await listen(services, app, { host, port });
+        boundUrl = listening.url;
         // The bound port may be ephemeral: Host and Origin checks follow it.
         services.origins = originsFor(listening.port, config.public_url);
         return listening;

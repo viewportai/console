@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "declaration": false,
+    "allowJs": false,
+    "types": ["vite/client"],
+    "paths": {
+      "@viewportai/console/client": ["../console/src/client/index.ts"]
+    }
+  },
+  "include": ["src", "test", "e2e", "*.ts"]
+}

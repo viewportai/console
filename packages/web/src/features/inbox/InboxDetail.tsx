@@ -1,0 +1,725 @@
+import {
+  RiArrowLeftLine,
+  RiCheckLine,
+  RiCloseLine,
+  RiEditLine,
+  RiErrorWarningLine,
+  RiExternalLinkLine,
+  RiLoader4Line,
+  RiRobot2Line,
+  RiShieldLine,
+} from "@remixicon/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { type AnswerResult, ConsoleApiError, type DaemonView, type InboxItem } from "@viewportai/console/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CopyButton, Dialog, ErrorState, Kbd, Notice, Pill, Skeleton } from "../../components/kit";
+import { JsonView, Visible } from "../../components/text";
+import { describeError, useApp } from "../../lib/app";
+import { isTyping, useNow } from "../../lib/hooks";
+import { diffLines, parseJson, pretty } from "../../lib/json";
+import { qk } from "../../lib/queries";
+import { formatCountdown, formatTime, relativeTime, remainingMs, urgency } from "../../lib/time";
+import { hasBidi } from "../../lib/visible";
+import { Button } from "../../ui/button";
+import { cn } from "../../ui/cn";
+import { type ConversationRow, foldConversation } from "../sessions/model";
+import { answerBlock, nextAfter, upsertItem } from "./model";
+
+type Armed = "approve" | "deny" | null;
+type Outcome = { result: AnswerResult } | { error: unknown };
+
+const APPROVE_AND_NEXT = "viewport.console.approve-and-next";
+
+export function InboxDetail({
+  itemKey,
+  listed,
+  order,
+  daemon,
+  skewMs,
+  onOpen,
+}: {
+  itemKey: string;
+  listed: InboxItem | undefined;
+  order: readonly InboxItem[];
+  daemon: DaemonView | undefined;
+  skewMs: number;
+  onOpen: (key: string | undefined, replace?: boolean) => void;
+}) {
+  const { client, perms, serverOffsetMs } = useApp();
+  const queries = useQueryClient();
+  // The item as the server has it now (the list may hold an older copy); live updates refresh the list copy.
+  const fetched = useQuery({
+    queryKey: qk.inboxItem(itemKey),
+    queryFn: async () => {
+      const { approve: _a, deny: _d, ...item } = await client.inbox.get(itemKey);
+      return item as InboxItem;
+    },
+  });
+  const item = newest(listed, fetched.data);
+  const now = useNow(1000);
+  const [armed, setArmed] = useState<Armed>(null);
+  const [reason, setReason] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [andNext, setAndNext] = useState(() => readFlag(APPROVE_AND_NEXT, true));
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+
+  const ms = item ? remainingMs(item.expires_at, { now, serverOffsetMs, skewMs }) : Number.NaN;
+  const sourceName = item?.source.name ?? "";
+  const block = item
+    ? answerBlock(item, {
+        canApprove: perms.approve,
+        sourceOnline: item.source.kind !== "daemon" || daemon?.connection.status === "online",
+        sourceName,
+        expiresLabel: formatTime(item.expires_at),
+      })
+    : undefined;
+  const expired = item?.status === "pending" && ms <= 0;
+  const answerable = !!item && !block && !expired && !busy;
+
+  const send = async (answer: "approve" | "deny", editedArgs?: unknown) => {
+    if (!item || !answerable) return;
+    setBusy(true);
+    setOutcome(null);
+    const orderBefore = [...order];
+    try {
+      const bound = client.inbox.bind(item);
+      const result =
+        answer === "approve"
+          ? await bound.approve({
+              ...(reason.trim() ? { reason: reason.trim() } : {}),
+              ...(editedArgs !== undefined ? { editedArgs } : {}),
+            })
+          : await bound.deny({
+              ...(reason.trim() ? { reason: reason.trim() } : {}),
+              ...(message.trim() ? { message: message.trim() } : {}),
+            });
+      queries.setQueryData<InboxItem[]>(qk.inbox, (old) => upsertItem(old ?? [], result.item));
+      queries.setQueryData(qk.inboxItem(item.key), result.item);
+      setArmed(null);
+      setEditing(false);
+      const settled = result.outcome === "decided" || result.outcome === "accepted" || result.outcome === "sending";
+      if (settled && andNext) {
+        const pending = new Set(
+          (queries.getQueryData<InboxItem[]>(qk.inbox) ?? [])
+            .filter((i) => i.status === "pending" && i.key !== item.key)
+            .map((i) => i.key),
+        );
+        const next = nextAfter(orderBefore, item.key, pending);
+        if (next) {
+          onOpen(next, true);
+          return;
+        }
+      }
+      setOutcome({ result });
+    } catch (error) {
+      setOutcome({ error });
+      if (error instanceof ConsoleApiError && error.code === "console.digest_mismatch") {
+        // A stale tab: reload the item so the person reviews what is current before answering again.
+        await fetched.refetch();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // a / d arm, Enter confirms, e edits, Escape disarms (DESIGN 6.4).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || editing) return;
+      if (e.key === "Escape") {
+        if (armed) setArmed(null);
+        else if (!isTyping(e.target)) onOpen(undefined);
+        return;
+      }
+      if (isTyping(e.target)) return;
+      if (!answerable) return;
+      if (e.key === "a") {
+        e.preventDefault();
+        setArmed("approve");
+      } else if (e.key === "d") {
+        e.preventDefault();
+        setArmed("deny");
+      } else if (e.key === "e" && item?.can_edit) {
+        e.preventDefault();
+        setEditing(true);
+      } else if (e.key === "Enter" && armed) {
+        e.preventDefault();
+        void send(armed);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  if (!item)
+    return fetched.error ? (
+      <div className="p-6">
+        <ErrorState error={fetched.error} />
+      </div>
+    ) : (
+      <div className="space-y-3 p-6">
+        <Skeleton className="h-5 w-48" />
+        <Skeleton className="h-32 w-full" />
+      </div>
+    );
+
+  const loading = item.blocked?.code === "loading";
+  const argsText = JSON.stringify(item.action.args) ?? "";
+  const u = urgency(ms);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="inbox-detail" data-item={item.key}>
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+        {/* Header */}
+        <div className="border-b border-border px-4 py-3 md:px-6 md:py-4">
+          <div className="mb-2 flex items-center gap-2 md:hidden">
+            <button
+              type="button"
+              onClick={() => onOpen(undefined)}
+              className="inline-flex items-center gap-1 text-sm text-muted"
+            >
+              <RiArrowLeftLine size={16} /> Inbox
+            </button>
+          </div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="flex min-w-0 items-center gap-2 text-[17px] font-medium tracking-[-0.01em]">
+                <span className="truncate font-mono">
+                  <Visible text={item.action.tool_name} />
+                </span>
+              </h2>
+              <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+                <span className="text-ink">
+                  <Visible text={item.source.name} />
+                </span>
+                {item.source.kind === "daemon" ? (
+                  <span className="font-mono text-[12px]" title={item.source.id}>
+                    {item.source.id.slice(0, 12)}…
+                  </span>
+                ) : (
+                  <Pill tone="muted">HITL</Pill>
+                )}
+                {item.session?.name && (
+                  <span className="inline-block max-w-[320px] truncate align-bottom" title={item.session.name}>
+                    · "<Visible text={item.session.name} />"
+                  </span>
+                )}
+                {item.tenant && <span className="font-mono text-[12px]">· {item.tenant}</span>}
+                {item.actor && (
+                  <span>
+                    · requested by <Visible text={item.actor} className="font-mono text-[12px]" />
+                  </span>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusPill item={item} />
+              {item.delivery && (
+                <Pill tone={item.delivery.state === "failed" ? "danger" : "info"}>
+                  {item.delivery.state === "failed" ? "answer not delivered" : "sending answer"}
+                </Pill>
+              )}
+              {item.progress && item.progress.required > 1 && (
+                <Pill tone="muted">
+                  {item.progress.approvals} of {item.progress.required} approvals
+                </Pill>
+              )}
+              {typeof item.risk === "number" && item.risk > 0 && (
+                <Pill tone={item.risk >= 70 ? "danger" : item.risk >= 40 ? "warn" : "muted"}>risk {item.risk}</Pill>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-5 px-4 py-4 md:px-6 md:py-5">
+          {item.reason && <Reason reason={item.reason} />}
+
+          {hasBidi(argsText) && (
+            <Notice tone="danger" title="These args contain bidi controls">
+              Text direction overrides can make a command read differently from what runs. They are shown below as
+              labeled characters.
+            </Notice>
+          )}
+
+          {/* Args */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted">Args</span>
+              <span className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-faint" title={item.digest}>
+                <span className="truncate">{item.digest.slice(0, 23)}…</span>
+                <CopyButton value={item.digest} label="Copy action digest" className="h-5 w-5" />
+              </span>
+            </div>
+            <div className="rounded-md border border-border bg-bg/50 px-3.5 py-3" data-testid="args">
+              {loading ? (
+                <div className="flex items-center gap-2 text-sm text-muted" role="status">
+                  <RiLoader4Line size={14} className="animate-spin motion-reduce:animate-none" />
+                  Loading full action. The args were too large for the summary; Console fetches them in full and checks
+                  them against the digest before they can be answered.
+                </div>
+              ) : (
+                <JsonView value={item.action.args} />
+              )}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-muted">
+              {item.args_fetched && (
+                <span className="inline-flex items-center gap-1 text-success-ink">
+                  <RiCheckLine size={12} /> Full action fetched and verified against its digest
+                </span>
+              )}
+              {item.redacted && (
+                <span>
+                  The gate redacted some values before they reached Console, so Edit is not offered: an edit replaces
+                  the whole args and would overwrite the real values with placeholders.
+                </span>
+              )}
+              {item.action.call_id && (
+                <span>
+                  call <span className="font-mono">{item.action.call_id}</span>
+                </span>
+              )}
+              {item.requested_at && <span>requested {relativeTime(item.requested_at, now)}</span>}
+            </div>
+          </div>
+
+          {item.session && <SessionContext session={item.session} approvalId={item.approval_id} />}
+
+          {item.decision && (
+            <Notice tone={item.decision.answer === "approve" ? "ok" : "danger"}>
+              {item.decision.answer === "approve" ? "Approved" : "Denied"} by{" "}
+              <span className="font-mono">
+                <Visible text={item.decision.by} />
+              </span>{" "}
+              {relativeTime(item.decision.at, now)}
+              {item.decision.actor && (
+                <>
+                  {" "}
+                  (the daemon echoes <Visible text={item.decision.actor} />, a claim it did not verify)
+                </>
+              )}
+            </Notice>
+          )}
+
+          {outcome && <OutcomeNotice outcome={outcome} onRetry={() => setOutcome(null)} />}
+
+          {/* Reason input */}
+          {item.status === "pending" && perms.approve && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className={cn(item.source.kind === "daemon" && "sm:col-span-2")}>
+                <label htmlFor="reason" className="label">
+                  Reason (optional, kept in the receipt)
+                </label>
+                <textarea
+                  id="reason"
+                  ref={reasonRef}
+                  className="field min-h-[60px] resize-y"
+                  rows={2}
+                  maxLength={2000}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  disabled={!answerable}
+                />
+              </div>
+              {item.source.kind === "hitl" && (
+                <div>
+                  <label htmlFor="message" className="label">
+                    Message to the model, on deny (optional)
+                  </label>
+                  <textarea
+                    id="message"
+                    className="field min-h-[60px] resize-y"
+                    rows={2}
+                    maxLength={2000}
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    disabled={!answerable}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Actions, pinned (phone: above the bottom bar) */}
+      {item.status === "pending" && (
+        <div className="shrink-0 border-t border-border bg-surface px-4 py-3 md:px-6" data-testid="answer-bar">
+          {block || expired ? (
+            <p
+              className="flex items-start gap-2 text-sm text-muted"
+              role="status"
+              data-block={expired ? "expired" : block?.code}
+            >
+              <RiErrorWarningLine size={16} className="mt-0.5 shrink-0" />
+              {expired ? "Expired. The source's own timeout denies it." : <Visible text={block!.text} newlines />}
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+              <span
+                className={cn(
+                  "font-mono text-[12.5px] tabular-nums",
+                  u === "urgent" ? "text-danger-ink" : u === "soon" ? "text-warning-ink" : "text-muted",
+                )}
+              >
+                Expires in {formatCountdown(ms)}
+              </span>
+              <label className="hidden items-center gap-1.5 text-xs text-muted sm:inline-flex">
+                <input
+                  type="checkbox"
+                  checked={andNext}
+                  onChange={(e) => {
+                    setAndNext(e.target.checked);
+                    writeFlag(APPROVE_AND_NEXT, e.target.checked);
+                  }}
+                  className="accent-ink"
+                />
+                Then open the next one
+              </label>
+              <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
+                {armed && (
+                  <span className="hidden text-xs text-muted lg:inline">
+                    <Kbd>↵</Kbd> to {armed}, <Kbd>esc</Kbd> to cancel
+                  </span>
+                )}
+                {item.can_edit && (
+                  <Button variant="ghost" size="sm" onClick={() => setEditing(true)} disabled={!answerable}>
+                    <RiEditLine size={15} /> Edit <Kbd>e</Kbd>
+                  </Button>
+                )}
+                <Button
+                  variant={armed === "deny" ? "danger" : "secondary"}
+                  size="md"
+                  className="flex-1 sm:flex-none"
+                  onClick={() => void send("deny")}
+                  loading={busy && armed !== "approve"}
+                  disabled={!answerable}
+                  data-armed={armed === "deny" || undefined}
+                >
+                  <RiCloseLine size={16} /> Deny{" "}
+                  <span className="hidden sm:inline">
+                    <Kbd>d</Kbd>
+                  </span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="md"
+                  className={cn(
+                    "flex-1 sm:flex-none",
+                    armed === "approve" && "ring-2 ring-ink/30 ring-offset-2 ring-offset-surface",
+                  )}
+                  onClick={() => void send("approve")}
+                  loading={busy && armed === "approve"}
+                  disabled={!answerable}
+                  data-armed={armed === "approve" || undefined}
+                >
+                  <RiCheckLine size={16} /> Approve{" "}
+                  <span className="hidden sm:inline">
+                    <Kbd>a</Kbd>
+                  </span>
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {editing && item.can_edit && (
+        <EditArgs
+          original={item.action.args}
+          onClose={() => setEditing(false)}
+          busy={busy}
+          onApprove={(edited) => void send("approve", edited)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The newer of two copies of an item: a pending copy never replaces a decided one. */
+function newest(a: InboxItem | undefined, b: InboxItem | undefined): InboxItem | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.status !== "pending" && b.status === "pending") return a;
+  if (b.status !== "pending" && a.status === "pending") return b;
+  return a;
+}
+
+function StatusPill({ item }: { item: InboxItem }) {
+  const tones: Record<string, "warn" | "ok" | "danger" | "muted"> = {
+    pending: "warn",
+    approved: "ok",
+    denied: "danger",
+    expired: "muted",
+    cancelled: "muted",
+  };
+  return <Pill tone={tones[item.status] ?? "muted"}>{item.status}</Pill>;
+}
+
+/** Policy text and agent text look different (DESIGN 6.4); agent text never renders as links or markdown. */
+function Reason({ reason }: { reason: NonNullable<InboxItem["reason"]> }) {
+  if (reason.from === "policy")
+    return (
+      <div
+        className="flex items-start gap-2.5 rounded-md border border-border-strong/70 bg-surface-2/60 px-3.5 py-2.5 text-sm text-ink"
+        data-reason="policy"
+      >
+        <RiShieldLine size={16} className="mt-0.5 shrink-0" />
+        <p className="min-w-0 [overflow-wrap:anywhere]">
+          <span className="font-medium">Policy: </span>
+          <Visible text={reason.text} newlines />
+        </p>
+      </div>
+    );
+  return (
+    <div className="flex items-start gap-2.5 border-l-2 border-border-strong py-0.5 pl-3 text-sm" data-reason="agent">
+      <RiRobot2Line size={15} className="mt-0.5 shrink-0 text-muted" />
+      <p className="min-w-0 whitespace-pre-wrap text-ink/85 [overflow-wrap:anywhere]">
+        <span className="text-muted">Agent says: </span>
+        <Visible text={reason.text} newlines />
+      </p>
+    </div>
+  );
+}
+
+function OutcomeNotice({ outcome, onRetry }: { outcome: Outcome; onRetry: () => void }) {
+  if ("error" in outcome) {
+    const e = describeError(outcome.error);
+    if (e.code === "console.digest_mismatch")
+      return (
+        <Notice tone="warn" title="The action changed since you opened it">
+          Console reloaded it. Review the args again before answering.
+        </Notice>
+      );
+    return <ErrorState error={outcome.error} />;
+  }
+  const { result } = outcome;
+  const err = result.error;
+  switch (result.outcome) {
+    case "decided":
+      return <Notice tone="ok">Answered. The source confirmed the decision and a receipt was recorded.</Notice>;
+    case "accepted":
+      return <Notice tone="ok">Your answer counts. The source needs more approvals before it decides.</Notice>;
+    case "sending":
+      return (
+        <Notice tone="info">
+          Your answer is saved and being delivered; Console retries until it arrives or expires.
+        </Notice>
+      );
+    case "conflict":
+      return (
+        <Notice tone="warn" title="Already decided">
+          {result.item.decision ? (
+            <>
+              {result.item.decision.answer === "approve" ? "Approved" : "Denied"} by{" "}
+              <span className="font-mono">
+                <Visible text={result.item.decision.by} />
+              </span>{" "}
+              before your answer arrived.
+            </>
+          ) : (
+            "Someone else answered first."
+          )}
+        </Notice>
+      );
+    case "rejected":
+      return (
+        <Notice tone="danger" title="The source refused the answer">
+          {err ? <Visible text={err.message} newlines /> : null}
+          {err && <span className="ml-1 font-mono text-[11.5px] opacity-80">{err.code}</span>}
+          {err?.code === "hitl.identity_unavailable" && (
+            <button type="button" onClick={onRetry} className="mt-1.5 block font-medium underline underline-offset-4">
+              Try again
+            </button>
+          )}
+        </Notice>
+      );
+    default:
+      return (
+        <Notice tone="danger" title="Not delivered">
+          The answer did not reach the source before the approval expired. Nothing was assumed approved; the source's
+          own timeout denies it.
+        </Notice>
+      );
+  }
+}
+
+/** The session's last messages and tool calls, one click to the full session (DESIGN 6.4). */
+function SessionContext({ session, approvalId }: { session: NonNullable<InboxItem["session"]>; approvalId: string }) {
+  const { client } = useApp();
+  const recent = useQuery({
+    queryKey: ["inbox-context", session.daemon_id, session.session_id],
+    queryFn: async () => {
+      const { cursor } = await client.sessions.get(session.daemon_id, session.session_id);
+      const after = Math.max(0, cursor.latest_seq - 80);
+      const page = await client.sessions.events(session.daemon_id, session.session_id, { after_seq: after, limit: 80 });
+      return foldConversation(page.events as never).filter(
+        (r) => !(r.kind === "approval" && r.approval_id === approvalId),
+      );
+    },
+    staleTime: 10_000,
+    retry: false,
+  });
+  const rows = useMemo(
+    () => (recent.data ?? []).filter((r) => r.kind === "message" || r.kind === "tool").slice(-5),
+    [recent.data],
+  );
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-xs font-medium text-muted">Recent in this session</span>
+        <Link
+          to="/sessions/$daemonId/$sessionId"
+          params={{ daemonId: session.daemon_id, sessionId: session.session_id }}
+          className="inline-flex items-center gap-1 text-xs font-medium text-ink underline-offset-4 hover:underline"
+        >
+          Open session <RiExternalLinkLine size={12} />
+        </Link>
+      </div>
+      <div className="rounded-md border border-border">
+        {recent.isPending ? (
+          <div className="space-y-2 p-3">
+            <Skeleton className="h-3 w-2/3" />
+            <Skeleton className="h-3 w-1/2" />
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="px-3 py-2.5 text-sm text-muted">
+            {recent.error ? "The session's events could not be read." : "No messages or tool calls yet."}
+          </p>
+        ) : (
+          rows.map((r) => <ContextRow key={r.key} row={r} />)
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ContextRow({ row }: { row: ConversationRow }) {
+  if (row.kind === "message")
+    return (
+      <div className="grid grid-cols-[72px_1fr] gap-3 border-t border-border px-3 py-2 text-sm first:border-t-0">
+        <span className="text-xs text-muted">{row.role}</span>
+        <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">
+          <Visible text={row.content} />
+          {row.truncations.length > 0 && <span className="ml-1 text-xs text-warning-ink">(truncated)</span>}
+        </span>
+      </div>
+    );
+  if (row.kind === "tool")
+    return (
+      <div className="grid grid-cols-[72px_1fr_auto] items-center gap-3 border-t border-border px-3 py-2 text-sm first:border-t-0">
+        <span className="text-xs text-muted">tool</span>
+        <span className="min-w-0 truncate font-mono text-[12.5px]">
+          <Visible text={row.tool_name} />{" "}
+          <span className="text-muted">
+            <Visible text={JSON.stringify(row.args) ?? ""} />
+          </span>
+        </span>
+        <span className={cn("text-xs", row.status === "failed" ? "text-danger-ink" : "text-muted")}>{row.status}</span>
+      </div>
+    );
+  return null;
+}
+
+/** Edit opens a JSON editor on the args (only when `can_edit`), then shows the diff before sending (DESIGN 6.3). */
+function EditArgs({
+  original,
+  onClose,
+  onApprove,
+  busy,
+}: {
+  original: unknown;
+  onClose: () => void;
+  onApprove: (edited: unknown) => void;
+  busy: boolean;
+}) {
+  const before = pretty(original);
+  const [text, setText] = useState(before);
+  const [stage, setStage] = useState<"edit" | "review">("edit");
+  const parsed = parseJson(text);
+  const after = parsed.ok ? pretty(parsed.value) : text;
+  const diff = useMemo(() => diffLines(before, after), [before, after]);
+  const changed = diff.some((d) => d.op !== "same");
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={stage === "edit" ? "Edit the args" : "Review the change"}
+      className="w-[min(760px,calc(100vw-32px))]"
+      footer={
+        stage === "edit" ? (
+          <>
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button size="sm" disabled={!parsed.ok || !changed} onClick={() => setStage("review")}>
+              Review diff
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setStage("edit")}>
+              Back
+            </Button>
+            <Button size="sm" loading={busy} onClick={() => parsed.ok && onApprove(parsed.value)}>
+              <RiCheckLine size={15} /> Approve with these args
+            </Button>
+          </>
+        )
+      }
+    >
+      {stage === "edit" ? (
+        <>
+          <p className="mb-2 text-sm text-muted">The edited args replace the original ones in full when you approve.</p>
+          <textarea
+            className="field min-h-[280px] font-mono text-[12.5px]"
+            spellCheck={false}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            aria-label="Args as JSON"
+          />
+          {!parsed.ok && <p className="mt-1.5 text-xs text-danger-ink">{parsed.error}</p>}
+        </>
+      ) : (
+        <div className="json overflow-x-auto rounded-md border border-border" data-testid="args-diff">
+          {diff.map((d, i) => (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
+              key={i}
+              className={cn(
+                "flex whitespace-pre-wrap px-3 [overflow-wrap:anywhere]",
+                d.op === "add" && "bg-success-soft text-success-ink",
+                d.op === "del" && "bg-danger-soft text-danger-ink",
+              )}
+            >
+              <span className="w-4 shrink-0 select-none opacity-60">
+                {d.op === "add" ? "+" : d.op === "del" ? "-" : " "}
+              </span>
+              <Visible text={d.text} tabs />
+            </div>
+          ))}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeFlag(key: string, value: boolean) {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // Not persisted.
+  }
+}

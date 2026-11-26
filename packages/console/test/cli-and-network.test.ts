@@ -215,3 +215,29 @@ describe("the real daemon network (serve over Direct, the local socket)", () => 
     }
   });
 });
+
+describe("VIEWPORT_HOME", () => {
+  it("finds the local daemon's socket and token under VIEWPORT_HOME", async () => {
+    const daemonHome = scratch(".vpd-env-");
+    const supervisor = createTestSupervisor({ runners: [] });
+    const server = await serve(supervisor, {
+      home: daemonHome,
+      direct: { host: "127.0.0.1", port: 0 },
+      name: "env-home",
+    });
+    const app = await createConsole({
+      home: false,
+      identityVault: memoryVault(),
+      env: { VIEWPORT_HOME: daemonHome },
+      webRoot: false,
+      config: { daemon: { local_direct_url: server.directUrl! } },
+    });
+    try {
+      expect((await app.daemons.pairLocal()).daemon.name).toBe("env-home");
+    } finally {
+      await app.close();
+      await server.close();
+      await supervisor.close();
+    }
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "name": "@viewportai/console-examples",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end, keyless examples for Viewport Console. `make examples` runs every one.",
+  "dependencies": {
+    "@viewportai/console": "workspace:*",
+    "@viewportai/core": "^0.1.0",
+    "@viewportai/daemon": "^0.32.0-0",
+    "@viewportai/hitl": "^0.1.0"
+  }
+}

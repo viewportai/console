@@ -1,0 +1,113 @@
+import type { InboxItem } from "@viewportai/console/client";
+
+/**
+ * The inbox's ordering rules (DESIGN 6.4): grouped by source, sorted by `expires_at` within a group, per-source
+ * counts, and a cap per group so one noisy or hostile daemon cannot push everything else off the screen.
+ */
+
+export interface InboxGroup<T extends InboxItem = InboxItem> {
+  source: InboxItem["source"];
+  items: T[];
+  /** Items beyond the cap (still counted, revealed with "Show N more"). */
+  hidden: number;
+  total: number;
+}
+
+export const GROUP_CAP = 6;
+
+const byExpiry = (a: InboxItem, b: InboxItem) => a.expires_at.localeCompare(b.expires_at) || a.key.localeCompare(b.key);
+
+const byDecidedDesc = (a: InboxItem, b: InboxItem) =>
+  (b.decision?.at ?? b.expires_at).localeCompare(a.decision?.at ?? a.expires_at) || a.key.localeCompare(b.key);
+
+/**
+ * Group items by source. Groups are ordered by their most urgent item (earliest expiry), so the next deadline is on
+ * top, with the source name as the tie-break. `expanded` lists sources shown without the cap.
+ */
+export function groupInbox<T extends InboxItem>(
+  items: readonly T[],
+  options: { cap?: number; expanded?: ReadonlySet<string>; recent?: boolean } = {},
+): InboxGroup<T>[] {
+  const cap = options.cap ?? GROUP_CAP;
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const list = map.get(item.source.id);
+    if (list) list.push(item);
+    else map.set(item.source.id, [item]);
+  }
+  const groups = [...map.values()].map((list) => {
+    const sorted = [...list].sort(options.recent ? byDecidedDesc : byExpiry);
+    const open = options.expanded?.has(sorted[0]!.source.id) ?? false;
+    const shown = open ? sorted : sorted.slice(0, cap);
+    return { source: sorted[0]!.source, items: shown, hidden: sorted.length - shown.length, total: sorted.length };
+  });
+  return groups.sort((a, b) =>
+    options.recent
+      ? byDecidedDesc(a.items[0]!, b.items[0]!)
+      : a.items[0]!.expires_at.localeCompare(b.items[0]!.expires_at) || a.source.name.localeCompare(b.source.name),
+  );
+}
+
+/** The keyboard order: visible items, group by group. */
+export function flatOrder<T extends InboxItem>(groups: readonly InboxGroup<T>[]): T[] {
+  return groups.flatMap((g) => g.items);
+}
+
+/** `j`/`k`: the key `delta` steps from `current` (clamped), or the first item when nothing is selected. */
+export function step(order: readonly InboxItem[], current: string | undefined, delta: 1 | -1): string | undefined {
+  if (order.length === 0) return undefined;
+  const i = current === undefined ? -1 : order.findIndex((x) => x.key === current);
+  if (i === -1) return order[0]!.key;
+  return order[Math.min(order.length - 1, Math.max(0, i + delta))]!.key;
+}
+
+/**
+ * Approve-and-next: after answering `answered`, the item to open. The one after it in the order taken before the
+ * answer, else the one before, else nothing.
+ */
+export function nextAfter(orderBefore: readonly InboxItem[], answered: string, stillPending: ReadonlySet<string>) {
+  const i = orderBefore.findIndex((x) => x.key === answered);
+  if (i === -1) return orderBefore.find((x) => stillPending.has(x.key))?.key;
+  for (let j = i + 1; j < orderBefore.length; j++)
+    if (stillPending.has(orderBefore[j]!.key)) return orderBefore[j]!.key;
+  for (let j = i - 1; j >= 0; j--) if (stillPending.has(orderBefore[j]!.key)) return orderBefore[j]!.key;
+  return undefined;
+}
+
+/** Apply a live `inbox.updated` to a list: replace by key, or add. */
+export function upsertItem<T extends InboxItem>(list: readonly T[], item: T): T[] {
+  const i = list.findIndex((x) => x.key === item.key);
+  if (i === -1) return [...list, item];
+  const copy = [...list];
+  copy[i] = item;
+  return copy;
+}
+
+/** Why an item cannot be answered right now, in plain words, or undefined when it can. */
+export function answerBlock(
+  item: InboxItem,
+  context: { canApprove: boolean; sourceOnline: boolean; sourceName: string; expiresLabel: string },
+): { code: string; text: string } | undefined {
+  if (item.status !== "pending") return { code: "decided", text: "This approval is no longer pending." };
+  if (!context.canApprove)
+    return { code: "role", text: "Your role can read approvals but not answer them. An admin can change that." };
+  if (item.blocked?.code === "loading")
+    return { code: "loading", text: "Loading full action. It can be answered once it is fetched and verified." };
+  if (item.blocked?.code === "digest_mismatch")
+    return {
+      code: "digest_mismatch",
+      text: "The full action did not match its digest. It cannot be approved from Console.",
+    };
+  if (item.blocked?.code === "action_changed")
+    return { code: "action_changed", text: "The action changed under this item. Review the new action." };
+  if (item.blocked?.code === "no_reply_channel")
+    return { code: "no_reply_channel", text: item.blocked.message || "Answer it where it was requested." };
+  if (item.blocked) return { code: item.blocked.code, text: item.blocked.message };
+  if (item.source.kind === "daemon" && !context.sourceOnline)
+    return {
+      code: "offline",
+      text: `${context.sourceName} is offline; the approval times out and denies at ${context.expiresLabel}.`,
+    };
+  if (!item.answerable) return { code: "not_answerable", text: "Console cannot answer this item right now." };
+  return undefined;
+}

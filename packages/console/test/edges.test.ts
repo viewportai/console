@@ -167,6 +167,10 @@ describe("inbox: HITL outcomes over the webhook path", () => {
     replies.push(json(200, { status: "accepted", approval_status: "approved" }));
     expect((await identity.item.approve()).outcome).toBe("decided");
 
+    const big = await hitl(tc, "apr_b");
+    replies.push(json(413, { error: "too_large" }));
+    expect(await big.item.approve()).toMatchObject({ outcome: "rejected", error: { code: "hitl.too_large" } });
+
     const flaky = await hitl(tc, "apr_f");
     replies.push(
       json(503, {}),
