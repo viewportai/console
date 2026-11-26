@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { emit } from "@viewportai/core";
+import { durableTrace, jsonl } from "@viewportai/core/store";
+import { FakeClock } from "@viewportai/core/testing";
 import { fileReceipts, ReceiptLog } from "@viewportai/hitl";
 import { afterEach, describe, expect, it } from "vitest";
 import { readConfigFile, resolveConfig } from "../src/config/config.js";
 import { validateReplyUrl } from "../src/sources/registry.js";
 import { createTestConsole } from "../src/testing/index.js";
-import { jsonlTrajectories } from "../src/trajectories/store.js";
+import { RunSource } from "../src/trajectories/store.js";
 
 const made: string[] = [];
 function scratch(): string {
@@ -137,9 +140,9 @@ describe("receipt chains (DESIGN 8)", () => {
     expect((await acme.sources.verify(source.id)).chains.map((c: { chain: string | null }) => c.chain)).toEqual([
       "acme",
     ]);
-    await expect(admin.sources.add({ kind: "receipts", store: "postgres://x" })).rejects.toMatchObject({
-      code: "console.not_implemented",
-    });
+    const pgReceipts = await admin.sources.add({ kind: "receipts", store: "postgres://ro@127.0.0.1:1/none" });
+    const unreadable = await admin.sources.receipts(pgReceipts.source.id).catch((e) => e);
+    expect(["console.not_supported", "console.source_unreachable"]).toContain(unreadable.code);
     await expect(admin.sources.add({ kind: "receipts", path: file, anchor: "nope" })).rejects.toMatchObject({
       code: "console.invalid_request",
     });
@@ -167,64 +170,64 @@ describe("receipt chains (DESIGN 8)", () => {
   });
 });
 
-describe("trajectory stores (DESIGN 5.5)", () => {
-  it("stitches two episodes from two processes, dedupes a replayed step, collapses the suspend gap", async () => {
+describe("trajectory stores (DESIGN 5.5, core's store)", () => {
+  it("reads a run recorded as two episodes with a recovery and a suspend, stitched by core", async () => {
     const dir = scratch();
-    const write = (name: string, lines: unknown[]) =>
-      fs.writeFileSync(path.join(dir, name), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
-    write("a.trajectory.jsonl", [
-      {
-        id: "trj_seg1",
-        started_at: "2026-01-01T00:00:00.000Z",
-        tenant: "acme",
-        attributes: { trajectory_id: "run_1", episode_id: "ep1", host: "w1" },
+    const store = jsonl(dir);
+    const clock = new FakeClock();
+    const base = { store, trajectoryId: "run_1", tenant: "acme", clock } as const;
+    await durableTrace(
+      async () => {
+        emit({ type: "tool_call", tool_name: "lookup", args: {} } as never);
+        emit({ type: "suspend", wait_id: "apr_1", wait_for: "approval", reason: "waiting for approval" } as never);
+        clock.advance(2 * 86_400_000);
       },
-      { type: "tool_call", id: "evt_1", started_at: "2026-01-01T00:00:01.000Z", tool_name: "lookup" },
-      {
-        type: "suspend",
-        id: "evt_2",
-        started_at: "2026-01-01T00:00:02.000Z",
-        approval_id: "apr_1",
-        reason: "waiting for approval",
-      },
-    ]);
-    write("b.trajectory.jsonl", [
-      {
-        id: "trj_seg2",
-        started_at: "2026-01-03T00:00:00.000Z",
-        attributes: { trajectory_id: "run_1", episode_id: "ep2", host: "w2", recovery: true },
-      },
-      { type: "tool_call", id: "evt_1", started_at: "2026-01-01T00:00:01.000Z", tool_name: "lookup" },
-      { type: "resume", id: "evt_3", started_at: "2026-01-03T00:00:00.000Z" },
-      { type: "message", id: "evt_4", started_at: "2026-01-03T00:00:01.000Z", content: "done" },
-    ]);
-    fs.writeFileSync(
-      path.join(dir, "c.trajectory.jsonl"),
-      '{"id":"trj_other","started_at":"2026-01-02T00:00:00.000Z"}\n{"type":"message"',
+      { ...base, episodeId: "ep_1", input: "book" },
     );
-    fs.writeFileSync(path.join(dir, ".hidden.trajectory.jsonl"), '{"id":"trj_hidden"}\n');
-    const store = jsonlTrajectories(dir);
-    const run = (await store.get("run_1"))!;
-    expect(run.events.map((e) => e.id)).toEqual(["evt_1", "evt_2", "evt_3", "evt_4"]);
+    await durableTrace(
+      async () => {
+        emit({ type: "resume", wait_id: "apr_1" } as never);
+        emit({ type: "message", role: "assistant", content: "done" } as never);
+      },
+      { ...base, episodeId: "ep_2" },
+    );
+    await durableTrace(async () => emit({ type: "message", role: "user", content: "hi" } as never), {
+      store,
+      trajectoryId: "run_2",
+      tenant: "globex",
+      episodeId: "ep_1",
+      clock,
+    });
+    const source = new RunSource(store);
+    const run = (await source.get("run_1", null))!;
     expect(run.episodes).toBe(2);
-    expect(run.suspends[0]).toMatchObject({ approval_id: "apr_1", elapsed_ms: 2 * 86_400_000 - 2000 });
-    expect(run.active_ms).toBe(3000);
     expect(run.status).toBe("completed");
-    expect(run.segments_detail[1]?.attributes.recovery).toBe(true);
-    expect((await store.list({ scope: null })).map((r) => r.trajectory_id)).toEqual(["trj_other", "run_1"]);
-    expect((await store.list({ scope: ["acme"] })).map((r) => r.trajectory_id)).toEqual(["run_1"]);
-    expect(await store.get("trj_hidden")).toBeUndefined();
+    expect(run.trajectory.events.map((e) => e.type)).toEqual(["tool_call", "suspend", "resume", "message"]);
+    expect(run.trajectory.events.map((e) => (e as { episode_id?: string }).episode_id)).toEqual([
+      "ep_1",
+      "ep_1",
+      "ep_2",
+      "ep_2",
+    ]);
+    expect((await source.list({ scope: null })).map((r) => r.trajectory_id).sort()).toEqual(["run_1", "run_2"]);
+    expect((await source.list({ scope: ["acme"] })).map((r) => r.trajectory_id)).toEqual(["run_1"]);
+    expect(await source.list({ scope: null, status: "failed" })).toEqual([]);
+    expect(await source.list({ scope: null, limit: 1, before: "zzz" })).toHaveLength(1);
+    expect(await source.get("run_1", ["globex"])).toBeUndefined();
+    expect(await source.get("run_1", null, "globex")).toBeUndefined();
 
     await using tc = await createTestConsole();
     const admin = await tc.as("ada", "admin");
-    const { source } = await admin.sources.add({ kind: "trajectories", dir });
+    const { source: registered } = await admin.sources.add({ kind: "trajectories", dir });
     expect((await admin.runs.list()).length).toBe(2);
-    expect((await admin.runs.get(source.id, "run_1")).trajectory_id).toBe("run_1");
+    const viaApi = await admin.runs.get(registered.id, "run_1");
+    expect((viaApi.trajectory as unknown as { attributes: { status: string } }).attributes.status).toBe("completed");
     const globex = await tc.as("g", "viewer", { tenants: ["globex"] });
-    expect(await globex.runs.list()).toEqual([]);
-    await expect(globex.runs.get(source.id, "run_1")).rejects.toMatchObject({ code: "console.not_found" });
-    const pg = await admin.sources.add({ kind: "trajectories", dsn: "postgres://ro@db/x" });
-    await expect(admin.runs.get(pg.source.id, "x")).rejects.toMatchObject({ code: "console.not_implemented" });
+    expect((await globex.runs.list()).map((r) => r.trajectory_id)).toEqual(["run_2"]);
+    await expect(globex.runs.get(registered.id, "run_1")).rejects.toMatchObject({ code: "console.not_found" });
+    const pg = await admin.sources.add({ kind: "trajectories", dsn: "postgres://ro@db/x" }).catch((e) => e);
+    expect(pg).toMatchObject({ code: "console.not_supported" });
+    expect(pg.message).toMatch(/Postgres trajectory stores are not supported.*JSONL/);
   });
 });
 
@@ -238,12 +241,17 @@ describe("source registry and config", () => {
     await using tc = await createTestConsole();
     const admin = await tc.as("ada", "admin");
     const created = await admin.sources.add({ kind: "hitl", name: "refunds" });
-    expect(created.webhook?.secret).toMatch(/^whsec_/);
-    expect(created.console_url).toMatch(/^http:\/\/hsrc_/);
+    expect(created.console_url).toMatch(/^http:\/\/hsrc_[^:]+:whsec_[^@]+@console\.test\?k=whpk_/);
+    expect(created.webhook).toBeUndefined();
     const repeat = await admin.sources.add({ kind: "hitl", name: "refunds" });
-    expect(repeat.webhook).toBeUndefined();
+    expect(repeat.console_url).toBeUndefined();
     const rotated = await admin.sources.rotateSecret(created.source.id);
-    expect(rotated.webhook.secret).not.toBe(created.webhook?.secret);
+    expect(rotated.console_url).not.toBe(created.console_url);
+    const plain = await admin.sources.add({ kind: "hitl", name: "plain", protocol: "webhook" });
+    expect(plain.webhook?.secret).toMatch(/^whsec_/);
+    await expect(admin.sources.add({ kind: "hitl", name: "x", protocol: "smoke" as never })).rejects.toMatchObject({
+      code: "console.invalid_request",
+    });
     const viewer = await tc.as("v", "viewer");
     expect((await viewer.sources.list("hitl"))[0]?.config).toEqual({});
     expect((await admin.sources.list()).map((s) => s.id)).toContain("console");
@@ -253,10 +261,14 @@ describe("source registry and config", () => {
     await expect(admin.sources.add({ kind: "evals", dir: "/does/not/exist" })).rejects.toMatchObject({
       code: "console.invalid_request",
     });
-    const store = await admin.sources.add({ kind: "hitl_store", dsn: "postgres://ro@db/hitl" });
-    await expect(admin.request("GET", `/api/v1/sources/${store.source.id}/approvals`)).rejects.toMatchObject({
-      code: "console.not_implemented",
+    await expect(admin.sources.add({ kind: "hitl_store", dsn: "mysql://x" })).rejects.toMatchObject({
+      code: "console.invalid_request",
     });
+    const store = await admin.sources.add({ kind: "hitl_store", dsn: "postgres://ro@127.0.0.1:1/hitl" });
+    const failed = (await admin.request("GET", `/api/v1/sources/${store.source.id}/approvals`).catch((e) => e)) as {
+      code: string;
+    };
+    expect(["console.not_supported", "console.source_unreachable"]).toContain(failed.code);
     await admin.sources.remove(created.source.id);
     await expect(admin.sources.remove(created.source.id)).rejects.toMatchObject({ code: "console.not_found" });
   });

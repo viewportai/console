@@ -1,6 +1,11 @@
 import { jcsDigest } from "@viewportai/core";
 import { PeerName, type PendingApprovalInfo, type SessionInfo } from "@viewportai/daemon/protocol";
-import { standardWebhookHeaders } from "@viewportai/hitl/crypto";
+import {
+  ed25519WebhookHeaders,
+  standardWebhookHeaders,
+  statusRequestPayload,
+  verifyStandardWebhook,
+} from "@viewportai/hitl/crypto";
 import { canSeeTenant, type Principal, requireOnDaemon, requireScope, requireTenant } from "../auth/principal.js";
 import type { EventCache } from "../cache/event-cache.js";
 import { backoff, type Clock, type ClockTimer, isoAt, isoNow } from "../clock.js";
@@ -11,11 +16,29 @@ import { ConsoleError, isConsoleError } from "../errors.js";
 import type { IdGenerator } from "../ids.js";
 import type { ConsoleChain } from "../receipts/chain.js";
 import { type Database, json, parseJson, type SqlValue } from "../store/db.js";
+import type { ReviewKey } from "../store/review-key.js";
 import { Emitter } from "../util/emitter.js";
 import { toBase64Url, utf8 } from "../util/encoding.js";
+import { defined } from "../util/object.js";
 import { isValidReason } from "../util/text.js";
 import type { AnswerInput, AnswerResult, InboxItem, InboxStatus } from "./item.js";
 
+/** Gate rejections worth answering again: they say nothing about the decision (hitl 297db33). */
+const RETRYABLE_REJECTIONS = new Set(["hitl.identity_unavailable"]);
+
+/** Plain words for the gate's rejection codes (DESIGN 6.3 step 5: "shown with the code and plain words"). */
+const REJECTION_MESSAGES: Record<string, string> = {
+  "hitl.identity_unavailable": "The gate could not resolve your identity; try again.",
+  "hitl.not_a_member": "You are not one of the approvers this request needs.",
+  "hitl.self_approval": "The requester cannot approve their own action.",
+  "hitl.digest_mismatch": "The action changed at the gate since it was shown.",
+  "hitl.expired": "The approval expired at the gate.",
+  "hitl.edits_redacted": "Edits are not allowed on redacted arguments.",
+  "hitl.not_found": "The gate does not know this approval.",
+};
+
+/** How often pending console-channel items pull their status from the gate (H7). */
+export const SWEEP_MS = 60_000;
 /** Per-daemon cap on pending inbox items (DESIGN 3.3). */
 export const MAX_PENDING_PER_DAEMON = 200;
 const TERMINAL: readonly InboxStatus[] = ["approved", "denied", "expired", "cancelled"];
@@ -24,6 +47,8 @@ const TERMINAL: readonly InboxStatus[] = ["approved", "denied", "expired", "canc
 export interface HitlTarget {
   id: string;
   name: string;
+  /** `console`: HITL's console channel (Ed25519-signed reviews); `webhook`: its plain webhook channel (HMAC). */
+  protocol: "console" | "webhook";
   /** Where Reviews are POSTed (the gate's `webhooks()` path ending in the channel name). */
   reply_url?: string;
   /** Standard Webhooks secret (`whsec_...`). */
@@ -54,6 +79,15 @@ export interface HitlApprovalRequest {
   /** H6: true when the gate's redact hook changed the args. Absent until H6 lands. */
   redacted?: boolean;
   call_id?: string;
+}
+
+/** HITL's approval status document (`statusDoc`): lifecycle fields only, never args. */
+export interface HitlStatusDoc {
+  approval_id: string;
+  status: string;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  requirements?: { approver: string; quorum: number; satisfied: boolean }[];
 }
 
 export interface HitlDecided {
@@ -100,6 +134,8 @@ export interface InboxOptions {
   clock: Clock;
   ids: IdGenerator;
   fetch?: typeof fetch;
+  /** Console's Ed25519 review key (HITL H5). */
+  reviewKey: () => Promise<ReviewKey>;
   random?: () => number;
   logger?: { warn(message: string, fields?: Record<string, unknown>): void };
 }
@@ -119,6 +155,8 @@ const statusFromHitl = (status: string): InboxStatus =>
 export class Inbox {
   readonly events = new Emitter<{ item: InboxItem }>();
   #timer: ClockTimer | undefined;
+  #sweep: ClockTimer | undefined;
+  #closed = false;
   #timerAt = Number.POSITIVE_INFINITY;
   readonly #sending = new Set<string>();
 
@@ -126,8 +164,9 @@ export class Inbox {
     o.hub.events.on("session", ({ daemon_id, session }) => void this.#reconcileSession(daemon_id, session));
     o.hub.events.on("pending", ({ daemon_id, sessions }) => void this.#reconcileDaemon(daemon_id, sessions));
     o.hub.events.on("daemon", ({ daemon_id }) => {
-      if (o.hub.isOnline(daemon_id)) void this.drain(daemon_id);
+      if (o.hub.isOnline(daemon_id)) void this.drain(daemon_id).catch(() => {});
     });
+    this.#armSweep();
   }
 
   // ---- store ---------------------------------------------------------------------------------------------
@@ -165,7 +204,36 @@ export class Inbox {
     const stored = this.#load(key);
     if (!stored) throw new ConsoleError("console.not_found", "No such inbox item.");
     requireTenant(principal, stored.item.tenant, "inbox item");
-    return stored.item;
+    return this.#forPrincipal(stored.item, principal);
+  }
+
+  /**
+   * HITL counts one person once per approval (hitl 2dacaa5): when a principal already answered one approver's
+   * delivery, their other deliveries of that approval are not theirs to answer. Shown per principal, refused on
+   * answer, never sent as a review the gate would not count.
+   */
+  #answeredSibling(item: InboxItem, principal: Principal): boolean {
+    if (item.source.kind !== "hitl") return false;
+    return (
+      this.o.db.get(
+        `SELECT 1 FROM outbox o JOIN inbox i ON i.key = o.item_key
+         WHERE i.source_id = ? AND i.approval_id = ? AND o.item_key != ? AND o.principal = ? AND o.state != 'failed'
+           AND (o.result IS NULL OR json_extract(o.result, '$.outcome') IN ('decided', 'accepted', 'sending'))`,
+        item.source.id,
+        item.approval_id,
+        item.key,
+        principal.by,
+      ) !== undefined
+    );
+  }
+
+  #forPrincipal(item: InboxItem, principal: Principal): InboxItem {
+    if (item.status !== "pending" || !this.#answeredSibling(item, principal)) return item;
+    return {
+      ...item,
+      answerable: false,
+      blocked: { code: "answered_by_you", message: "Already answered by you; another person must answer this one." },
+    };
   }
 
   /** Grouped by source, sorted by `expires_at` within a group (DESIGN 6.4). */
@@ -192,7 +260,10 @@ export class Inbox {
       ...params,
       Math.min(query.limit ?? 500, 2000),
     );
-    return rows.map((r) => parseJson<Stored>(r.item).item).filter((item) => canSeeTenant(principal, item.tenant));
+    return rows
+      .map((r) => parseJson<Stored>(r.item).item)
+      .filter((item) => canSeeTenant(principal, item.tenant))
+      .map((item) => this.#forPrincipal(item, principal));
   }
 
   /** Counts per source, for the grouped list (pending only). */
@@ -430,8 +501,8 @@ export class Inbox {
       ...(request.requester ? { actor: request.requester } : {}),
       risk: request.risk,
       expires_at: request.expires_at,
-      // Without H6 Console cannot tell redacted args from real ones, so edits are offered only when the gate says
-      // explicitly that nothing was redacted: the gate replaces the whole args with `edited_args`.
+      // H6: the gate says whether its redact hook changed the args. Edits replace the whole args, so they are offered
+      // only when the gate says explicitly that nothing was redacted (an older gate that omits it gets none).
       can_edit: request.edits && request.redacted === false,
       status: "pending",
       answerable: source.reply_url !== undefined,
@@ -473,6 +544,106 @@ export class Inbox {
       .map((r) => parseJson<Stored>(r.item).item);
   }
 
+  // ---- status pull (HITL H7) -------------------------------------------------------------------------------
+
+  /**
+   * Read an approval's status from the gate (console channel, H7): an Ed25519-signed GET to
+   * `<reply_url>/approvals/<id>`, whose answer must be HMAC-signed with the delivery secret. Applies the status and
+   * quorum progress to every item of that approval. Returns whether the gate answered.
+   */
+  async pullHitlStatus(sourceId: string, approvalId: string): Promise<boolean> {
+    const source = await this.o.sources.hitl(sourceId);
+    if (source?.protocol !== "console" || !source.reply_url) return false;
+    const payload = statusRequestPayload(approvalId);
+    const headers = await ed25519WebhookHeaders(
+      (await this.o.reviewKey()).privateKey,
+      this.o.ids.next("msg"),
+      Math.floor(this.o.clock.now() / 1000),
+      payload,
+    );
+    let response: Response;
+    try {
+      response = await (this.o.fetch ?? fetch)(`${source.reply_url}/approvals/${encodeURIComponent(approvalId)}`, {
+        method: "GET",
+        headers,
+        redirect: "error",
+      });
+    } catch {
+      return false;
+    }
+    if (!response.ok) return false;
+    const text = await response.text();
+    const check = await verifyStandardWebhook(source.secret, response.headers, text, this.o.clock.now());
+    if (!check.ok) return false;
+    let doc: { type?: string; data?: HitlStatusDoc };
+    try {
+      doc = JSON.parse(text) as typeof doc;
+    } catch {
+      return false;
+    }
+    if (doc.type !== "approval.status" || doc.data?.approval_id !== approvalId) return false;
+    this.#applyStatus(sourceId, doc.data);
+    return true;
+  }
+
+  #applyStatus(sourceId: string, data: HitlStatusDoc): void {
+    const status = statusFromHitl(data.status);
+    const requirements = Array.isArray(data.requirements) ? data.requirements : [];
+    for (const { key } of this.o.db.all<{ key: string }>(
+      "SELECT key FROM inbox WHERE source_id = ? AND approval_id = ?",
+      sourceId,
+      data.approval_id,
+    )) {
+      const stored = this.#load(key)!;
+      if (stored.item.status !== "pending") continue;
+      if (requirements.length > 0)
+        stored.item.progress = {
+          approvals: requirements.filter((r) => r.satisfied === true).length,
+          required: requirements.length,
+        };
+      if (status !== "pending") {
+        stored.item.status = status;
+        stored.item.answerable = false;
+        if (data.decided_by)
+          stored.item.decision = {
+            answer: status === "approved" ? "approve" : "deny",
+            by: data.decided_by,
+            at: data.decided_at ?? isoNow(this.o.clock),
+          };
+      }
+      this.#save(stored);
+    }
+  }
+
+  /** Pull the status of every pending console-channel item: a missed `approval.decided` never leaves one wrong. */
+  async sweepHitl(): Promise<void> {
+    if (this.#closed) return;
+    const rows = this.o.db.all<{ source_id: string; approval_id: string }>(
+      "SELECT DISTINCT source_id, approval_id FROM inbox WHERE source_kind = 'hitl' AND status = 'pending'",
+    );
+    for (const row of rows) await this.pullHitlStatus(row.source_id, row.approval_id);
+  }
+
+  /**
+   * The answers Console holds for an approval, as HITL's status `reviews` (the gate pulls them when a review POST
+   * never arrived, H7). Each keeps its outbox id, so the gate dedupes it against the POST it may also get.
+   */
+  heldReviews(sourceId: string, approvalId: string): Record<string, unknown>[] {
+    const keys = this.o.db
+      .all<{ key: string }>("SELECT key FROM inbox WHERE source_id = ? AND approval_id = ?", sourceId, approvalId)
+      .map((r) => r.key);
+    if (keys.length === 0) return [];
+    return this.o.db
+      .all<{ id: string; body: string }>(
+        `SELECT id, body FROM outbox WHERE kind = 'hitl' AND item_key IN (${keys.map(() => "?").join(", ")}) ORDER BY created_at, id`,
+        ...keys,
+      )
+      .map((row) => {
+        const body = parseJson<{ type?: string; data?: Record<string, unknown> } & Record<string, unknown>>(row.body);
+        return { id: row.id, ...(body.type === "approval.review" ? body.data : body) };
+      });
+  }
+
   // ---- answering (DESIGN 6.3) ----------------------------------------------------------------------------
 
   async answer(key: string, principal: Principal, input: AnswerInput): Promise<AnswerResult> {
@@ -493,7 +664,18 @@ export class Inbox {
       principal.by,
       input.digest,
     );
-    if (existing) return this.#outcome(existing);
+    if (existing && !(existing.state === "done" && RETRYABLE_REJECTIONS.has(this.#outcome(existing).error?.code ?? "")))
+      return this.#outcome(existing);
+    // A rejection the gate says is transient (the identity resolver was down) is not a decision: answer again.
+    if (existing) this.o.db.run("DELETE FROM outbox WHERE id = ?", existing.id);
+    if (this.#answeredSibling(item, principal))
+      throw new ConsoleError(
+        "console.not_answerable",
+        "Already answered by you; another person must answer this one.",
+        {
+          details: { blocked: "answered_by_you" },
+        },
+      );
     if (input.digest !== item.digest)
       throw new ConsoleError("console.digest_mismatch", "This item changed since you opened it. Reload it.", {
         details: { digest: item.digest },
@@ -529,7 +711,9 @@ export class Inbox {
 
     const id = this.o.ids.next("msg");
     const body =
-      item.source.kind === "daemon" ? this.#daemonBody(item, principal, input) : this.#hitlBody(item, principal, input);
+      item.source.kind === "daemon"
+        ? this.#daemonBody(item, principal, input)
+        : this.#hitlBody(item, principal, input, (await this.o.sources.hitl(item.source.id))?.protocol ?? "webhook");
     let argsDigest: string;
     try {
       argsDigest = item.args_digest ?? jcsDigest(item.action.args);
@@ -537,21 +721,20 @@ export class Inbox {
       argsDigest = item.digest;
     }
     // The receipt validates its strings before anything is sent, so a throw can never follow an effect.
-    await this.o.chain.append(id, {
-      kind: "approval_response",
-      approval_id: item.approval_id,
-      ...(item.tenant ? { tenant: item.tenant } : {}),
-      action: {
-        tool: item.action.tool_name,
-        ...(item.action.call_id ? { call_id: item.action.call_id } : {}),
-        args_digest: argsDigest,
-      },
-      answer: input.answer,
-      by: principal.by,
-      ...(input.reason ? { reason: input.reason } : {}),
-      source: `${item.source.kind}:${item.source.id}`,
-      ...(input.edited_args !== undefined ? { edited_args_digest: jcsDigest(input.edited_args) } : {}),
-    });
+    await this.o.chain.append(
+      id,
+      defined({
+        kind: "approval_response" as const,
+        approval_id: item.approval_id,
+        tenant: item.tenant ?? undefined,
+        action: defined({ tool: item.action.tool_name, call_id: item.action.call_id, args_digest: argsDigest }),
+        answer: input.answer,
+        by: principal.by,
+        reason: input.reason || undefined,
+        source: `${item.source.kind}:${item.source.id}`,
+        edited_args_digest: input.edited_args === undefined ? undefined : jcsDigest(input.edited_args),
+      }),
+    );
     this.o.db.run(
       `INSERT INTO outbox (id, item_key, principal, digest, kind, target, body, state, attempts, next_at, expires_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
@@ -575,27 +758,36 @@ export class Inbox {
   #daemonBody(item: InboxItem, principal: Principal, input: AnswerInput): string {
     const record = this.o.registry.get(item.source.id);
     const actor = PeerName.safeParse(principal.by).success ? principal.by : `console:${principal.kind}`;
+    // JSON drops the absent fields: what is stored is exactly what is sent, on every retry.
     return JSON.stringify({
       type: "approval.respond",
       approval_id: item.approval_id,
       decision: input.answer === "approve" ? "allow" : "deny",
-      ...(input.reason ? { reason: input.reason } : {}),
-      ...(input.edited_args !== undefined ? { updated_input: input.edited_args } : {}),
-      ...(record?.send_actor ? { actor } : {}),
+      reason: input.reason || undefined,
+      updated_input: input.edited_args,
+      actor: record?.send_actor ? actor : undefined,
       action_digest: item.digest,
     });
   }
 
-  #hitlBody(item: InboxItem, principal: Principal, input: AnswerInput): string {
-    return JSON.stringify({
+  /**
+   * The review a gate receives. On the console channel (HITL H5) it is `{ type: "approval.review", data }` and its
+   * `by` is the Console principal (the channel forces the `console:` namespace); on the plain webhook channel the
+   * data alone.
+   */
+  #hitlBody(item: InboxItem, principal: Principal, input: AnswerInput, protocol: "console" | "webhook"): string {
+    const data = {
       approval_id: item.approval_id,
       answer: input.answer,
       by: principal.by,
       digest: item.digest,
-      ...(input.reason ? { reason: input.reason } : {}),
-      ...(input.answer === "deny" && input.message ? { message: input.message } : {}),
-      ...(input.edited_args !== undefined ? { edited_args: input.edited_args } : {}),
-    });
+      reason: input.reason || undefined,
+      message: input.answer === "deny" ? input.message || undefined : undefined,
+      edited_args: input.edited_args,
+    };
+    return JSON.stringify(
+      protocol === "console" ? { type: "approval.review", timestamp: isoNow(this.o.clock), data } : data,
+    );
   }
 
   #row(id: string): OutboxRow | undefined {
@@ -619,6 +811,7 @@ export class Inbox {
 
   /** Send every due entry (optionally only one daemon's). Called on start, on reconnect, and by the timer. */
   async drain(target?: string): Promise<void> {
+    if (this.#closed) return;
     const rows = this.o.db.all<{ id: string }>(
       `SELECT id FROM outbox WHERE state = 'pending' AND next_at <= ? ${target ? "AND target = ?" : ""} ORDER BY next_at`,
       ...(target ? [Number.MAX_SAFE_INTEGER, target] : [this.o.clock.now()]),
@@ -687,15 +880,18 @@ export class Inbox {
   }
 
   async #decidedReceipt(row: OutboxRow, item: InboxItem, fields: { status: string; by?: string; code?: string }) {
-    await this.o.chain.append(`${row.id}:decided`, {
-      kind: "approval_decided",
-      approval_id: item.approval_id,
-      ...(item.tenant ? { tenant: item.tenant } : {}),
-      status: fields.status,
-      ...(fields.by ? { by: fields.by } : {}),
-      ...(fields.code ? { code: fields.code } : {}),
-      source: `${item.source.kind}:${item.source.id}`,
-    });
+    await this.o.chain.append(
+      `${row.id}:decided`,
+      defined({
+        kind: "approval_decided" as const,
+        approval_id: item.approval_id,
+        tenant: item.tenant ?? undefined,
+        status: fields.status,
+        by: fields.by,
+        code: fields.code,
+        source: `${item.source.kind}:${item.source.id}`,
+      }),
+    );
   }
 
   async #sendDaemon(row: OutboxRow): Promise<void> {
@@ -790,12 +986,12 @@ export class Inbox {
       return this.#undelivered(row, { code: "console.source_unreachable", message: "The source has no reply URL." });
     // Same body bytes and the same message id on every attempt: the gate dedupes by `webhook-id`. The signature is
     // made fresh per attempt because it covers the timestamp, which must sit inside the 5 minute window.
-    const headers = await standardWebhookHeaders(
-      source.secret,
-      row.id,
-      Math.floor(this.o.clock.now() / 1000),
-      row.body,
-    );
+    // On the console channel Console signs with its Ed25519 review key, which the gate cannot forge (H5).
+    const nowS = Math.floor(this.o.clock.now() / 1000);
+    const headers =
+      source.protocol === "console"
+        ? await ed25519WebhookHeaders((await this.o.reviewKey()).privateKey, row.id, nowS, row.body)
+        : await standardWebhookHeaders(source.secret, row.id, nowS, row.body);
     let response: Response;
     try {
       response = await (this.o.fetch ?? fetch)(source.reply_url, {
@@ -861,6 +1057,7 @@ export class Inbox {
 
   async #hitlRejected(row: OutboxRow, stored: Stored, error: { code: string; message: string }, status?: InboxStatus) {
     const { item } = stored;
+    error = { code: error.code, message: REJECTION_MESSAGES[error.code] ?? error.message };
     item.delivery = { state: "failed", error };
     if (status && status !== "pending") {
       item.status = status;
@@ -907,7 +1104,20 @@ export class Inbox {
     return this.o.db.run("DELETE FROM inbox WHERE resolved_at IS NOT NULL AND resolved_at < ?", beforeIso).changes;
   }
 
+  /** Pull HITL status every minute (H7): a missed `approval.decided` never leaves an item wrong for long. */
+  #armSweep(): void {
+    if (this.#closed) return;
+    this.#sweep = this.o.clock.setTimeout(() => {
+      void this.sweepHitl()
+        .catch(() => {})
+        .finally(() => this.#armSweep());
+    }, SWEEP_MS);
+  }
+
   close(): void {
+    this.#closed = true;
     if (this.#timer) this.o.clock.clearTimeout(this.#timer);
+    if (this.#sweep) this.o.clock.clearTimeout(this.#sweep);
+    this.#sweep = undefined;
   }
 }

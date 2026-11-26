@@ -1,8 +1,9 @@
-import { verifyStandardWebhook } from "@viewportai/hitl/crypto";
+import { ed25519WebhookHeaders, statusRequestPayload, verifyStandardWebhook } from "@viewportai/hitl/crypto";
 import { z } from "zod";
 import type { Clock } from "../clock.js";
 import type { HitlApprovalRequest, HitlTarget, Inbox } from "../inbox/inbox.js";
 import type { Database } from "../store/db.js";
+import type { ReviewKey } from "../store/review-key.js";
 import type { SourceRegistry } from "./registry.js";
 
 /** The gate's own `webhooks()` limit (DESIGN 6.1). */
@@ -61,6 +62,7 @@ export class HitlHooks {
     private readonly sources: SourceRegistry,
     private readonly inbox: Inbox,
     private readonly clock: Clock,
+    private readonly reviewKey: () => Promise<ReviewKey>,
     private readonly rate = { perSecond: 20, burst: 200 },
   ) {}
 
@@ -142,14 +144,37 @@ export class HitlHooks {
     return json(200, { ok: true, ignored: envelope.type });
   }
 
-  /** `GET /hooks/hitl/:source_id/approvals/:approval_id`: signed status pull for the gate (H7 stand-in). */
+  /**
+   * `GET /hooks/hitl/:source_id/approvals/:approval_id`: the gate pulls what Console holds (H7). On the console
+   * channel the request is HMAC-signed over `GET approvals/<id>` and the answer is Ed25519-signed by Console, with
+   * the reviews Console holds (so a review POST the gate never received still counts). The plain webhook path
+   * answers each item's status, HMAC-checked over an empty body.
+   */
   async status(sourceId: string, approvalId: string, request: Request): Promise<Response> {
     const source = await this.sources.hitl(sourceId);
-    const check = await this.#verify(source, request.headers, "");
+    const payload = source?.protocol === "console" ? statusRequestPayload(approvalId) : "";
+    const check = await this.#verify(source, request.headers, payload);
     if (!source) return json(404, { code: "console.not_found" });
     if (!check.ok) return json(401, { code: "console.unauthorized", reason: check.code });
     const items = this.inbox.hitlStatus(sourceId, approvalId);
     if (items.length === 0) return json(404, { code: "console.not_found" });
+    if (source.protocol === "console") {
+      const body = JSON.stringify({
+        type: "approval.status",
+        timestamp: new Date(this.clock.now()).toISOString(),
+        data: { approval_id: approvalId, reviews: this.inbox.heldReviews(sourceId, approvalId) },
+      });
+      const headers = await ed25519WebhookHeaders(
+        (await this.reviewKey()).privateKey,
+        `msg_status_${approvalId}_${this.clock.now()}`,
+        Math.floor(this.clock.now() / 1000),
+        body,
+      );
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
+      });
+    }
     return json(200, {
       approval_id: approvalId,
       items: items.map((i) => ({ approver: i.approver, status: i.status, decision: i.decision ?? null })),

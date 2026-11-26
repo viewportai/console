@@ -8,6 +8,7 @@ import {
 import { connectRelay } from "@viewportai/daemon/relay";
 import { serve } from "@viewportai/daemon/server";
 import { createTestRelay, createTestSupervisor } from "@viewportai/daemon/testing";
+import { expect } from "vitest";
 import WebSocket from "ws";
 import { ClientTransport } from "../src/daemons/client-network.js";
 import { inProcessDaemon, inProcessNetwork } from "../src/daemons/in-process.js";
@@ -51,24 +52,17 @@ describeDaemonTransport(
 describeDaemonTransport(
   "daemon client over the relay (createTestRelay)",
   async ({ supervisor, role }) => {
-    const relay = await createTestRelay({
-      daemonTokens: ["daemon-token-0123456789"],
-      viewerTokens: ["viewer-token-0123456789"],
-    });
-    const link = await connectRelay(supervisor, {
-      url: relay.url,
-      token: "daemon-token-0123456789",
-      viewerToken: "viewer-token-0123456789",
-      serve: { name: "contract" },
-    });
+    // No viewer token: the relay admits viewers openly, the link carries no `t`, and Console stores no relay secret.
+    // An open (loopback) relay: no tokens at all.
+    const relay = await createTestRelay();
+    const link = await connectRelay(supervisor, { url: relay.url, serve: { name: "contract" } });
     const offer = await link.server.pair({ role, relayUrl: relay.url });
+    expect(offer.link).not.toMatch(/[#&]t=/);
     const client = await pair(offer.link, {
       identity: await createIdentity(),
       store: memoryPairedDaemonStore(),
       name: "Console",
-      transports: () => [
-        relayTransport(relay.url, link.hub, { token: "viewer-token-0123456789", WebSocket: WebSocket as never }),
-      ],
+      transports: () => [relayTransport(relay.url, link.hub, { WebSocket: WebSocket as never })],
     });
     return {
       transport: ClientTransport.of(client),

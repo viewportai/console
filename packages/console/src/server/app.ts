@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { jsonl } from "@viewportai/core/store";
 import { toTrajectory } from "@viewportai/daemon";
 import type { EventRecord, SessionEvent } from "@viewportai/daemon/protocol";
 import { type Context, Hono } from "hono";
 import { LOCAL_USER } from "../auth/auth.js";
 import {
   type ConsoleRole,
-  canSeeTenant,
   type Principal,
   ROLES,
   requireOnDaemon,
@@ -24,7 +24,7 @@ import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
 import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
 import type { SourceInput, SourceKind } from "../sources/registry.js";
-import { jsonlTrajectories } from "../trajectories/store.js";
+import { RunSource } from "../trajectories/store.js";
 import { sha256Hex, utf8Length } from "../util/encoding.js";
 import { checkHost, checkOrigin, SECURITY_HEADERS } from "./security.js";
 
@@ -478,9 +478,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     return c.json(
       {
         source: result.source,
-        ...(result.credentials
-          ? { console_url: result.credentials.console_url, webhook: result.credentials.webhook }
-          : {}),
+        ...(result.credentials ? result.credentials : {}),
       },
       result.created ? 201 : 200,
     );
@@ -499,7 +497,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const id = c.req.param("source_id");
     const credentials = await s.sources.rotateSecret(id);
     await audit(s.ids.next("op"), p, { action: "source_rotate_secret", source: id });
-    return c.json({ console_url: credentials.console_url, webhook: credentials.webhook });
+    return c.json(credentials);
   });
 
   app.get("/api/v1/sources/:source_id/files/*", (c) => {
@@ -534,24 +532,21 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     return c.json({ anchor: head });
   });
 
-  app.get("/api/v1/sources/:source_id/approvals", (c) => {
-    s.sources.require(c.req.param("source_id"), "hitl_store");
-    throw new ConsoleError(
-      "console.not_implemented",
-      "Reading a HITL store needs HITL's read-only store opening (H2) and tenant filters (H8).",
-    );
+  app.get("/api/v1/sources/:source_id/approvals", async (c) => {
+    const source = s.sources.require(c.req.param("source_id"), "hitl_store");
+    const q = c.req.query();
+    const page = await s.stores.approvals(source, {
+      scope: tenantScope(who(c), q.tenant),
+      ...(q.status ? { status: q.status as never } : {}),
+      ...(q.before ? { cursor: q.before } : {}),
+      limit: int(q.limit, 50, 1, 500),
+    });
+    return c.json({ approvals: page.items, next: page.next });
   });
 
   // ---- runs from trajectory stores (DESIGN 5.5) ---------------------------------------------------------
-  const trajectoryStore = (sourceId: string) => {
-    const source = s.sources.require(sourceId, "trajectories");
-    if (typeof source.config.dir !== "string")
-      throw new ConsoleError(
-        "console.not_implemented",
-        "The Postgres trajectory reader waits for core's TrajectoryStore (K1).",
-      );
-    return jsonlTrajectories(source.config.dir);
-  };
+  const runSource = (sourceId: string) =>
+    new RunSource(jsonl(String(s.sources.require(sourceId, "trajectories").config.dir)));
 
   app.get("/api/v1/runs", async (c) => {
     const p = who(c);
@@ -559,9 +554,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const ids = q.source_id ? [q.source_id] : s.sources.list("trajectories").map((x) => x.id);
     const runs = [];
     for (const id of ids) {
-      const source = s.sources.require(id, "trajectories");
-      if (typeof source.config.dir !== "string") continue;
-      for (const run of await trajectoryStore(id).list({
+      for (const run of await runSource(id).list({
         scope: tenantScope(p, q.tenant),
         ...(q.status ? { status: q.status as never } : {}),
         ...(q.before ? { before: q.before } : {}),
@@ -573,8 +566,13 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   });
 
   app.get("/api/v1/runs/:source_id/:trajectory_id", async (c) => {
-    const run = await trajectoryStore(c.req.param("source_id")).get(c.req.param("trajectory_id"));
-    if (!run || !canSeeTenant(who(c), run.tenant)) throw new ConsoleError("console.not_found", "No such run.");
+    const q = c.req.query();
+    const run = await runSource(c.req.param("source_id")).get(
+      c.req.param("trajectory_id"),
+      tenantScope(who(c), q.tenant),
+      q.tenant || undefined,
+    );
+    if (!run) throw new ConsoleError("console.not_found", "No such run.");
     return c.json({ run });
   });
 
@@ -650,7 +648,8 @@ export function createApp(s: ConsoleServices): Hono<Env> {
         ...daemons
           .filter((d) => d.child_isolation === "none")
           .map(
-            (d) => `${d.label ?? d.name ?? d.daemon_id} runs agents without isolation: they can read Console's home.`,
+            (d) =>
+              `${d.label ?? d.name ?? d.daemon_id} reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key. Run agents as a separate OS user or in a container.`,
           ),
       ],
       checked_at: isoNow(s.clock),

@@ -254,6 +254,7 @@ describe("adversarial: HITL hooks (DESIGN 11 row 9)", () => {
       kind: "hitl",
       name: "refunds",
       reply_url: "http://gate.test/hitl/console",
+      protocol: "webhook",
     });
     return { tc, admin, sourceId: added.source.id, webhook: added.webhook! };
   }

@@ -41,7 +41,11 @@ export interface InboxItem {
    * digest check (`digest_mismatch`), the source cannot take answers from Console (`no_reply_channel`).
    */
   answerable: boolean;
-  blocked?: { code: "loading" | "digest_mismatch" | "no_reply_channel" | "action_changed"; message: string };
+  blocked?: {
+    /** `answered_by_you`: this principal already answered another approver's delivery of the same HITL approval. */
+    code: "loading" | "digest_mismatch" | "no_reply_channel" | "action_changed" | "answered_by_you";
+    message: string;
+  };
   /** The args shown were truncated by the daemon and replaced by the verified full action. */
   args_fetched?: boolean;
 }

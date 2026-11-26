@@ -20,7 +20,7 @@ export const CONSOLE_ERRORS = {
   "console.rate_limited": 429,
   "console.quota_exceeded": 429,
   "console.internal": 500,
-  "console.not_implemented": 501,
+  "console.not_supported": 501,
   "console.daemon_offline": 503,
   "console.daemon_error": 502,
   "console.source_unreachable": 502,

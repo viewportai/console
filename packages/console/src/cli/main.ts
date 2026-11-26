@@ -30,7 +30,7 @@ const USAGE = `viewport-console [command] [options]
   open                     print a new sign-in link
   pair [<link>]            pair a daemon from a link; no argument: the daemon on this machine
   daemons [rm <id>]        list or remove paired daemons
-  sources [add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>] | rm <id>]
+  sources [add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>] [--webhook] | rm <id>]
   tokens [add <name> --scopes read,control | rm <name>]
   receipts [verify | anchor]
   identity [rotate]
@@ -51,6 +51,7 @@ interface Flags {
   scopes?: string;
   tenants?: string;
   force: boolean;
+  webhook: boolean;
 }
 
 function parse(argv: string[]): { command: string[]; flags: Flags } {
@@ -70,6 +71,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       scopes: { type: "string" },
       tenants: { type: "string" },
       force: { type: "boolean", default: false },
+      webhook: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -89,6 +91,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       ...(values.scopes ? { scopes: values.scopes } : {}),
       ...(values.tenants ? { tenants: values.tenants } : {}),
       force: values.force ?? false,
+      webhook: values.webhook ?? false,
     },
   };
 }
@@ -315,19 +318,22 @@ async function sources(
                 kind: "hitl" as const,
                 name: flags.name,
                 ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}),
+                ...(flags.webhook ? { protocol: "webhook" as const } : {}),
               }
             : undefined;
     if (!input) {
-      io.err("Usage: sources add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>]");
+      io.err(
+        "Usage: sources add evals <dir> | add receipts <path> | add hitl --name <n> [--reply-url <u>] [--webhook]",
+      );
       return 2;
     }
     const result = await client.sources.add(input);
     print(result, () => {
       io.out(`${result.source.id}  ${result.source.kind}  ${result.source.name}`);
+      if (result.console_url) io.out(`VIEWPORT_HITL_CONSOLE_URL=${result.console_url}   (shown once)`);
       if (result.webhook) {
         io.out(`webhook url     ${result.webhook.url}`);
-        io.out(`webhook secret  ${result.webhook.secret}`);
-        io.out(`VIEWPORT_HITL_CONSOLE_URL=${result.console_url}   (shown once)`);
+        io.out(`webhook secret  ${result.webhook.secret}   (shown once)`);
       }
     });
     return 0;

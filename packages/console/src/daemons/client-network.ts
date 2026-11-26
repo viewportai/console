@@ -72,24 +72,6 @@ const toTransportError = (error: unknown): Error => {
   });
 };
 
-const mapState = (state: ClientState): ConnectionState => {
-  switch (state.status) {
-    case "connecting":
-      return { status: "connecting" };
-    case "online":
-      return { status: "online", path: state.via };
-    case "refused":
-      return { status: "refused", reason: channelRejected({ code: state.code, message: state.message }) };
-    case "offline":
-      return state.error
-        ? {
-            status: "offline",
-            reason: state.error.code.startsWith("daemon.") ? channelRejected(state.error) : state.error,
-          }
-        : { status: "offline" };
-  }
-};
-
 /** A `DaemonTransport` over one `DaemonClient` at a time (each `open()` is a fresh handshake). */
 export class ClientTransport implements DaemonTransport {
   #state: ConnectionState = { status: "offline" };
@@ -100,9 +82,17 @@ export class ClientTransport implements DaemonTransport {
     private readonly dial: (onState: (s: ClientState) => void, signal?: AbortSignal) => Promise<DaemonClient>,
   ) {}
 
-  /** Wrap a client that is already connected (the result of `pair()`). */
-  static of(client: DaemonClient): ClientTransport {
-    const transport = new ClientTransport(async () => client);
+  /**
+   * Wrap a client that is already connected (the result of `pair()`). Later opens dial with `redial` (session mode),
+   * never the spent pairing channel.
+   */
+  static of(
+    client: DaemonClient,
+    redial: (onState: (s: ClientState) => void, signal?: AbortSignal) => Promise<DaemonClient> = async () => {
+      throw new TransportError("console.daemon_offline", "This channel cannot be reopened.");
+    },
+  ): ClientTransport {
+    const transport = new ClientTransport(redial);
     transport.#attach(client);
     return transport;
   }
@@ -135,7 +125,9 @@ export class ClientTransport implements DaemonTransport {
     let client: DaemonClient;
     try {
       client = await this.dial((s) => {
-        if (s.status === "refused") this.#setState(mapState(s));
+        // A refusal before the handshake is advisory (wire 4.1): reported under Console's own code.
+        if (s.status === "refused")
+          this.#setState({ status: "refused", reason: channelRejected({ code: s.code, message: s.message }) });
       }, options.signal);
     } catch (error) {
       const mapped = toTransportError(error);
@@ -203,18 +195,20 @@ const transportsFor =
 
 export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
   const client = options.client ?? { name: "viewport-console", version: "0.0.0" };
+  const dialer =
+    (daemonId: string, identity: ConsoleIdentity, prefer?: "direct" | "relay") =>
+    (onState: (s: ClientState) => void, signal?: AbortSignal) =>
+      clientConnect(daemonId, {
+        identity,
+        store: options.store,
+        client,
+        onState,
+        transports: transportsFor(daemonId, prefer),
+        ...(signal ? { signal } : {}),
+      });
   return {
     connect(target: DaemonTarget, identity: ConsoleIdentity): DaemonTransport {
-      return new ClientTransport((onState, signal) =>
-        clientConnect(target.daemonId, {
-          identity,
-          store: options.store,
-          client,
-          onState,
-          transports: transportsFor(target.daemonId, target.prefer),
-          ...(signal ? { signal } : {}),
-        }),
-      );
+      return new ClientTransport(dialer(target.daemonId, identity, target.prefer));
     },
 
     async pair(link, o) {
@@ -247,7 +241,7 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
         });
         return {
           handshake: { daemon: paired.daemon, role: paired.role as "viewer" | "controller", peer_id: paired.peerId },
-          transport: ClientTransport.of(paired),
+          transport: ClientTransport.of(paired, dialer(daemonId, o.identity, paired.via)),
           path: paired.via,
         };
       } catch (error) {

@@ -29,6 +29,10 @@ import {
 
 /** How long a session stays subscribed after its last viewer leaves (DESIGN 5.1). */
 export const LINGER_MS = 60_000;
+/** A request with no result after this long means the channel is dead (DESIGN 4.6). */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** Requests Console keeps in flight per daemon connection (the daemon's cap is 32, wire 3.3). */
+export const MAX_IN_FLIGHT = 8;
 /** Per-daemon cap on cached sessions (DESIGN 3.3). */
 export const MAX_SESSIONS_PER_DAEMON = 10_000;
 
@@ -59,6 +63,9 @@ class DaemonConnection {
   readonly subscribed = new Set<string>();
   readonly filling = new Set<string>();
   detach: (() => void)[] = [];
+  /** Requests in flight and those waiting for a slot: the daemon stops reading at 32 per connection (wire 3.3). */
+  inFlight = 0;
+  readonly waiting: (() => void)[] = [];
 
   constructor(
     readonly daemonId: string,
@@ -185,11 +192,11 @@ export class DaemonHub {
   async #online(connection: DaemonConnection): Promise<void> {
     const { daemonId, transport } = connection;
     try {
-      const hello = await transport.request({ type: "hello", protocols: ["viewport.daemon/v1"] });
+      const hello = await this.#send(connection, { type: "hello", protocols: ["viewport.daemon/v1"] });
       connection.runners = hello.runners;
       connection.attempt = 0;
       const sentAt = this.o.clock.now();
-      const ping = await transport.request({ type: "ping" });
+      const ping = await this.#send(connection, { type: "ping" });
       connection.skewMs = Date.parse(ping.at) - Math.round((sentAt + this.o.clock.now()) / 2);
       this.o.registry.update(daemonId, {
         protocol: hello.protocol,
@@ -213,7 +220,7 @@ export class DaemonHub {
     const all: SessionInfo[] = [];
     let before: string | undefined;
     for (;;) {
-      const page = await connection.transport.request({
+      const page = await this.#send(connection, {
         type: "sessions.list",
         limit: 500,
         ...filter,
@@ -306,7 +313,7 @@ export class DaemonHub {
           if (connection.watchers.has(sessionId)) return;
           connection.subscribed.delete(sessionId);
           if (connection.state.status === "online")
-            void connection.transport.request({ type: "session.unsubscribe", session_id: sessionId }).catch(() => {});
+            void this.#send(connection, { type: "session.unsubscribe", session_id: sessionId }).catch(() => {});
         }, LINGER_MS),
       );
     };
@@ -320,7 +327,7 @@ export class DaemonHub {
     const daemonId = connection.daemonId;
     const afterSeq = this.o.cache.presence(daemonId, sessionId).contiguousThrough;
     connection.subscribed.add(sessionId);
-    const result = await connection.transport.request({
+    const result = await this.#send(connection, {
       type: "session.subscribe",
       session_id: sessionId,
       after_seq: afterSeq,
@@ -343,7 +350,7 @@ export class DaemonHub {
       for (const [from, to] of this.o.cache.presence(daemonId, sessionId).holes()) {
         let after = from - 1;
         while (after < to) {
-          const page = await connection.transport.request({
+          const page = await this.#send(connection, {
             type: "session.events",
             session_id: sessionId,
             after_seq: after,
@@ -365,6 +372,38 @@ export class DaemonHub {
     }
   }
 
+  /**
+   * Every request to a daemon goes through here: at most `MAX_IN_FLIGHT` at once per connection, the rest queue in
+   * order. The daemon caps a connection at 32 requests in flight and stops reading beyond it, so Console stays well
+   * under that and one busy view (a long gap fill) cannot starve an answer.
+   */
+  async #send<T extends RequestType>(
+    connection: DaemonConnection,
+    body: RequestBody<T>,
+    options?: RequestOptions,
+  ): Promise<ResultDataOf<T>> {
+    if (connection.inFlight >= MAX_IN_FLIGHT) await new Promise<void>((resolve) => connection.waiting.push(resolve));
+    connection.inFlight++;
+    let timer: ClockTimer | undefined;
+    try {
+      // A channel can die without telling us (a relay that lost the daemon): a request with no result in
+      // REQUEST_TIMEOUT_MS closes the channel, which reconnects with a fresh handshake.
+      const timeout = new Promise<never>((_, reject) => {
+        timer = this.o.clock.setTimeout(() => {
+          reject(new TransportError("console.daemon_offline", "The daemon did not answer in time."));
+          void connection.transport.close().then(() => {
+            if (!connection.closed) this.#schedule(connection, 0);
+          });
+        }, REQUEST_TIMEOUT_MS);
+      });
+      return await Promise.race([connection.transport.request(body, options), timeout]);
+    } finally {
+      if (timer) this.o.clock.clearTimeout(timer);
+      connection.inFlight--;
+      connection.waiting.shift()?.();
+    }
+  }
+
   // ---- requests ----------------------------------------------------------------------------------------
 
   /** Send a request to an online daemon. Throws `console.daemon_offline` or `console.daemon_error`. */
@@ -376,7 +415,7 @@ export class DaemonHub {
     const connection = this.#connections.get(daemonId);
     if (connection?.state.status !== "online") throw offline(daemonId);
     try {
-      return await connection.transport.request(body, options);
+      return await this.#send(connection, body, options);
     } catch (error) {
       throw toConsole(error, daemonId);
     }

@@ -48,10 +48,4 @@ export type { AnswerInput, AnswerResult, InboxItem, InboxStatus } from "./inbox/
 export { formatFingerprint, groupFingerprint } from "./pairing/keys.js";
 export { type PairingPreview, type PairLink, parsePairLink } from "./pairing/link.js";
 export type { SourceInput, SourceKind, SourceRecord } from "./sources/registry.js";
-export {
-  jsonlTrajectories,
-  type RunSummary,
-  type StitchedRun,
-  stitch,
-  type TrajectoryStore,
-} from "./trajectories/store.js";
+export { type RunQuery, RunSource, type RunStatus, type RunSummary, type RunView } from "./trajectories/store.js";

@@ -166,7 +166,8 @@ One Node process. Long-lived components, each behind an interface so tests swap 
 
 ### 3.3 Storage and config
 
-**Home location is a security property.** The daemon's sandbox denies children reads of viewer key stores,
+**Home location is a security property.** When the daemon enforces child isolation (`hello.child_isolation:
+"home"`; not implemented yet, owner decision: ships in v1 on macOS and Linux), its sandbox denies children reads of viewer key stores,
 including Console's home, `~/.viewport/viewer` and browser profile roots, and lets children write only to their
 `cwd`, temp and their runner's state dir (wire 7). Console's home therefore defaults to `~/.viewport/console`, the
 path on that deny list. A `--home` elsewhere is allowed (containers use `/data`), but `doctor` and the first-run
@@ -1020,7 +1021,7 @@ and make the safe deployment easy. Row 1 is therefore first.
 
 | # | Threat | Mitigation |
 |---|---|---|
-| 1 | **A same-user agent takes over Console.** A prompt-injected agent with shell access, running as the same OS user, reads Console's identity and connects to every paired daemon as a controller (approving its own tool calls), or reads a token, or reads the daemon's owner token | Stated in docs and printed by `doctor` when Console and a daemon share a user. Identity key in the OS keychain when available, else encrypted under `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set. The CLI token has no `approve` scope. Docs recommend agents under a separate OS user or in a container, or Console on another machine. The daemon now closes its side (wire 3.2 and 7): children run sandboxed away from `~/.viewport` by default (`child_isolation: "home"`, fail closed where no sandbox exists) and the local token does not answer approvals unless `local_approvals: true`. Console reads `child_isolation` from `hello` and warns on every daemon that reports `"none"` |
+| 1 | **A same-user agent takes over Console.** A prompt-injected agent with shell access, running as the same OS user, reads Console's identity and connects to every paired daemon as a controller (approving its own tool calls), or reads a token, or reads the daemon's owner token | Stated in docs and printed by `doctor` when Console and a daemon share a user. Identity key in the OS keychain when available, else encrypted under `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set. The CLI token has no `approve` scope. Docs recommend agents under a separate OS user or in a container, or Console on another machine. The local token does not answer approvals unless `local_approvals: true` (wire 3.2). When the daemon enforces child isolation (`child_isolation: "home"`), children cannot read `~/.viewport` at all (wire 7); that sandbox is not implemented yet, so daemons report `"none"` today. Console never claims sandbox protection it did not observe: on `"none"`, `doctor`, the Daemons screen and the first-run notice say plainly that agents on that machine running as the same user can read the daemon's home and Console's key |
 | 2 | **XSS through agent output.** Output, messages, tool args, names and eval trajectories are attacker-influenced. Script in the Console origin holds controller power | React only, no `dangerouslySetInnerHTML` (lint rule); markdown in messages rendered with raw HTML disabled; images never auto-load (shown as links); strict CSP: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`; `require-trusted-types-for 'script'`; results-dir files never served as HTML (7.2); terminal per 5.3 |
 | 3 | **Approval spoofing in the UI.** Args crafted to look benign (bidi overrides, zero-width, look-alike names, huge payloads) | Full args always reachable; invisible characters rendered visibly; truncation labeled with the digest; large actions fetched in full and verified before they can be answered; policy reasons separated from agent text; daemon names always next to their fingerprint |
 | 4 | **Stale or mismatched answers** | Digest check on submit; the digest travels to the source and the source re-checks it (HITL review `digest`, daemon `action_digest`); outbox with one message id per answer |
@@ -1352,6 +1353,10 @@ interrupted session with `resume` (5.4); daemon approvals use the wire's `action
 actions with `approval.get` and verify them (6.1 to 6.4); `peer.leave` on remove (4.7); `child_isolation` warnings
 (11 row 1); tenant from `SessionInfo.tenant` (3.6).
 
+**Owner decision (2026-11-25): child isolation not yet implemented.** The daemon refuses `childIsolation: "home"` and
+reports `"none"` until the sandbox ships (v1, macOS and Linux). Docs phrase protection conditionally ("when the
+daemon enforces child isolation"); `doctor` and the UI warn on `"none"`.
+
 **Wire contract closed (2026-11-25, daemon `47c6695`).** Local path is a Unix socket (4.5); Console's home sits on
 the daemon sandbox's deny list (3.3); answers always carry `action_digest` and retries resend identical fields
 (6.1); rejects and close reasons arrive as `channel.rejected` and are never authoritative (4.6); names validated
@@ -1379,8 +1384,13 @@ reason.
    against a running server), `POST /api/v1/daemons/preview {link}` (the confirmation data of 4.4, computed on the
    server so the browser needs no key code), `POST /api/v1/receipts/anchor` (admin; 8.1), `GET /api/v1/identity`,
    `GET /api/v1/doctor` (admin). Reason: each is a step the design describes without naming its endpoint.
-3. **HITL source creation returns `webhook: { url, secret }` beside `console_url`.** The plain `webhook` channel
-   (6.1 integration 1) works today and needs exactly these; `console_url` waits for H4.
+3. **HITL sources speak HITL's console channel by default** (H4, H5, H7 landed at hitl c89fa4b). `POST /sources
+   {kind: hitl}` returns the single `VIEWPORT_HITL_CONSOLE_URL` (`<scheme>://<source_id>:<delivery_secret>@<host>?k=
+   <whpk_ public key>`). Deliveries are HMAC-verified; reviews are `{ type: "approval.review" }` signed with
+   Console's Ed25519 review key (sealed in the database under the encryption key, never shown); the gate's status
+   pull is HMAC-checked and answered Ed25519-signed with the reviews Console holds; Console pulls each pending
+   item's status from the gate every minute. `protocol: "webhook"` keeps HITL's plain webhook channel as the
+   fallback and returns `webhook: { url, secret }` instead.
 4. **Receipts are per-tenant chains.** Console's own store keeps one hash chain per tenant plus the default chain,
    on HITL's `ReceiptStore` interface (`head(chain)`, `read({ chain })`, `chains()`), and external JSONL files are
    read the same way. `GET .../verify` verifies every visible chain and returns `chains[]`; `?tenant=` narrows it.
@@ -1391,8 +1401,8 @@ reason.
    and the ticket already defeats cross-site use.
 6. **Proxy identities without a user record get 403** unless `auth.default_role` is set. Reason: the design names
    users explicitly (3.3 `users:`); silently admitting any proven identity would widen access by default.
-7. **HITL edits are offered only when the request says `redacted: false`.** Until H6 lands Console cannot tell
-   redacted args from real ones, and an edit replaces the whole args (6.3 step 2), so `can_edit` stays false.
+7. **HITL edits use H6's `redacted`:** `can_edit` is `edits && redacted === false`; a gate that omits the flag gets
+   no edits, because an edit replaces the whole args.
 8. **HITL answer retries keep the body bytes and the message id; the signature is made per attempt.** Standard
    Webhooks signs the timestamp, which must sit inside the gate's 5 minute window, so a retry after 5 minutes with
    the first signature would be refused. The gate dedupes by `webhook-id`, which is unchanged.
@@ -1410,10 +1420,27 @@ reason.
     (5.4). `identity rotate` stays manual in v1: the CLI explains instead of rotating (4.1).
 14. **Tests share one clock.** `createTestConsole()` exposes `tc.clock`; a test supervisor that must time out with
     it is created with `createTestSupervisor({ clock: tc.clock })`. Reason: two FakeClocks would never agree.
-15. **Coverage gate:** lines, statements and functions 90%, branches 75% (77% today). Reason: many branches are
-    defensive paths for malformed peers; they are tested where a peer can reach them.
+15. **Coverage gate:** lines, statements and functions 90%, branches 85%. The branch gate was lowered to 75% in
+    the first backend pass and restored to 85% with tests for the remaining outcome paths (daemon and HITL answer
+    outcomes, status pulls, owner and fault paths of `inProcessDaemon`, CLI output modes, live topic scoping).
 16. **Dependencies:** `@viewportai/core`, `hitl` and `daemon` are declared by version with pnpm workspace overrides
     to the sibling checkouts, as HITL does, so `publint` passes and release tooling has nothing to rewrite.
+
+17. **`console.not_supported` (HTTP 501) says what is unsupported and what to use instead,** in words the web UI
+    shows verbatim. In v1 one source hits it: a `trajectories` source with a Postgres `dsn` ("Postgres trajectory
+    stores are not supported in Console v1 (the Postgres store lives outside core). Point Console at a JSONL
+    trajectory store directory instead"). A HITL Postgres store without the optional `pg` package says to install
+    it or use the SQLite file. HITL SQLite and Postgres stores themselves are supported (H2, read-only, tenant
+    filters H8), for `hitl_store` sources and for `receipts` sources registered with `store`.
+18. **Runs read through core's store** (`@viewportai/core/store`, K1 to K3): `jsonl(dir)` and `readTrajectory`
+    stitch segments and episodes; `GET /runs/:source/:id` returns the summary plus core's stitched `trajectory/v1`
+    (episode bands, recovery labels and suspend gaps from its `attributes`). Console keeps no stitching of its own.
+19. **One answer per person per HITL approval** (hitl 2dacaa5 counts a person once): after a principal answers one
+    approver's delivery, the other deliveries of that approval show `blocked.code: "answered_by_you"` for that
+    principal and refuse an answer. A gate rejection that says nothing about the decision
+    (`hitl.identity_unavailable`) is shown in plain words and may be answered again.
+20. **Daemon connections:** at most 8 requests in flight per daemon (the daemon stops reading at 32); a request
+    with no result in 30 s closes the channel, which reconnects; a channel opened by pairing reopens in session mode.
 
 ## Build status
 
@@ -1424,9 +1451,9 @@ reason.
 - [x] Adversarial review, findings applied
 - [x] Wire requests W1 to W12 adopted by the daemon (`557c845`); design updated against it
 - [x] Client requests C1 to C4 and D1 accepted by the daemon (C2 shipped); Console builds on adapters until the rest land (15.2)
-- [ ] HITL requests H1 to H7 answered by the HITL lead (H1 operator_action and H3 crypto subpath shipped; per-tenant
-      file chains shipped; H2, H4 to H7 open)
-- [x] Build, backend slice (packages/console, `make check` green, 115 tests, lines 92%):
+- [x] HITL requests H1 to H8 answered by the HITL lead and adopted (console channel, read-only stores, redacted,
+      status pull both ways, per-tenant chains)
+- [x] Build, backend slice (packages/console, `make check` green, 149 tests; lines 95.7%, branches 85.5%):
   - [x] Scaffold: pnpm workspace, strict tsconfig, biome, Makefile, tsup subpaths `.`, `./client`, `./testing`,
         `./testing/vitest`, bin `viewport-console`, hygiene files, CI workflows (CI layout)
   - [x] Store: node:sqlite WAL, migrations, home rules and lock, sealed secrets, identity (keychain or identity.json)
@@ -1436,8 +1463,9 @@ reason.
   - [x] DaemonHub: presence cache, on-demand subscriptions with linger, lag and hole fill, compaction, quotas, redact
   - [x] Pairing flows A to C, SSRF guard, ambiguous outcome resume, unpair with peer.leave
   - [x] Inbox: daemon and HITL items, approval.get for truncated actions, SessionInfo summaries, durable outbox
-  - [x] Sources: evals static serving (7.2), receipts (per-tenant chains), JSONL trajectories with stitching,
-        hitl hooks; hitl_store and Postgres trajectories as not-implemented readers (H2, H8, K1)
+  - [x] Sources: evals static serving (7.2), receipts (per-tenant chains, files and HITL stores), runs through
+        core's trajectory store, HITL console channel and webhook hooks, hitl_store read-only; Postgres trajectory
+        stores are `console.not_supported` in v1
   - [x] HTTP API (section 12 plus amendments), live gateway with backpressure, typed client, CLI, createTestConsole,
         vitest matchers
   - [x] At-least-once table (3.7) implemented and tested

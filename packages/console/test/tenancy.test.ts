@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { emit } from "@viewportai/core";
+import { durableTrace, jsonl } from "@viewportai/core/store";
 import { callTool, createTestSupervisor, exit, fakeRunner } from "@viewportai/daemon/testing";
 import { ReceiptLog } from "@viewportai/hitl";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,13 +35,17 @@ describe("tenant isolation over every endpoint", () => {
 
     const dir = fs.mkdtempSync(path.join(os.homedir(), ".viewport-console-ten-"));
     made.push(dir);
-    const write = (name: string, header: Record<string, unknown>) =>
-      fs.writeFileSync(
-        path.join(dir, name),
-        `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: `e_${name}` })}\n`,
-      );
-    write("a.trajectory.jsonl", { id: "trj_acme", started_at: "2026-01-01T00:00:00.000Z", tenant: "acme" });
-    write("b.trajectory.jsonl", { id: "trj_globex", started_at: "2026-01-01T00:00:00.000Z", tenant: "globex" });
+    const store = jsonl(path.join(dir, "trajectories"));
+    for (const [trajectoryId, tenant] of [
+      ["trj_acme", "acme"],
+      ["trj_globex", "globex"],
+    ] as const)
+      await durableTrace(async () => emit({ type: "message", role: "user", content: "hi" } as never), {
+        store,
+        trajectoryId,
+        tenant,
+        episodeId: "ep_1",
+      });
     const evalsDir = path.join(dir, "runs");
     fs.mkdirSync(evalsDir);
     fs.writeFileSync(path.join(evalsDir, "index.json"), "{}");
@@ -50,7 +56,7 @@ describe("tenant isolation over every endpoint", () => {
     await log.append({ kind: "approval_decided", tenant: "globex", approval_id: "apr_g", by: "x" });
 
     const admin = await tc.as("ada", "admin");
-    const trajectories = await admin.sources.add({ kind: "trajectories", dir });
+    const trajectories = await admin.sources.add({ kind: "trajectories", dir: path.join(dir, "trajectories") });
     const evals = await admin.sources.add({ kind: "evals", dir: evalsDir });
     const receipts = await admin.sources.add({ kind: "receipts", path: receiptsFile });
     await tc.app.services.chain.append("acme-op", {

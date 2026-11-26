@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { ConsoleError } from "../errors.js";
 
-/** Where Console keeps its database, identity and lock (DESIGN 3.3). On the daemon sandbox's deny list. */
+/** Where Console keeps its database, identity and lock (DESIGN 3.3). On the daemon sandbox's deny list, when the daemon enforces child isolation. */
 export const DEFAULT_HOME = path.join(os.homedir(), ".viewport", "console");
 
 export interface HomeOptions {
@@ -48,7 +48,8 @@ const isInside = (child: string, parent: string): boolean => {
 };
 
 /**
- * Refuse a home that sandboxed agent children can write: inside the current working directory or the OS temp dir
+ * Refuse a home that agent children can write even when the daemon enforces child isolation: inside the current
+ * working directory or the OS temp dir
  * (wire 7: children write only to their cwd, temp and their runner's state dir).
  */
 export function assertSafeHome(home: string, options: HomeOptions = {}): void {

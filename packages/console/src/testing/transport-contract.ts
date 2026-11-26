@@ -63,7 +63,7 @@ export const contractRunners = () => [
 ];
 
 /** Poll with real timers until `check` returns a value (not undefined), or fail after `ms`. */
-export async function until<T>(check: () => T | undefined | Promise<T | undefined>, ms = 3000): Promise<T> {
+export async function until<T>(check: () => T | undefined | Promise<T | undefined>, ms = 5000): Promise<T> {
   const deadline = Date.now() + ms;
   for (;;) {
     const value = await check();
@@ -253,7 +253,10 @@ export function describeDaemonTransport(
       await t.request({ type: "session.subscribe", session_id: session.id, after_seq: 0 });
       const pushed = await until(() => {
         const mine = pushes.filter((p) => p.type === "event" && p.session_id === session.id);
-        return mine.some((p) => p.type === "event" && p.event.type === "exit") ? mine : undefined;
+        // The terminal status is the last event of a session (wire 3.7): wait for it, so both views are complete.
+        return mine.some((p) => p.type === "event" && p.event.type === "status" && p.event.status === "exited")
+          ? mine
+          : undefined;
       });
       const big = pushed.filter((p) => p.type === "event" && "truncated" in p.event);
       expect(big.length).toBeGreaterThanOrEqual(2);
@@ -303,6 +306,28 @@ export function describeDaemonTransport(
       expect([...shaped.error.message].length).toBeLessThanOrEqual(1024);
       expect(shaped.truncated).toBe(true);
       expect(Object.keys(shaped.truncated_digests ?? {})).toContain("error.message");
+    });
+
+    it("drops oversized attributes from SessionInfo with attributes_truncated (wire 3.6)", async () => {
+      const { supervisor, t } = await setup();
+      const session = await supervisor.start(
+        "chat" as never,
+        {
+          cwd: "/tmp",
+          attributes: { notes: "n".repeat(30_000) },
+        } as never,
+      );
+      const listed = await until(async () =>
+        (await t.request({ type: "sessions.list" })).sessions.find((s) => s.id === session.id),
+      );
+      expect(listed.attributes).toBeUndefined();
+      expect((listed as { attributes_truncated?: true }).attributes_truncated).toBe(true);
+    });
+
+    it("answers 40 pipelined requests (the daemon caps 32 in flight and stops reading, never drops)", async () => {
+      const { t } = await setup();
+      const results = await Promise.all(Array.from({ length: 40 }, () => t.request({ type: "ping" })));
+      expect(results).toHaveLength(40);
     });
 
     it("enforces the peer role: a viewer cannot control", async () => {

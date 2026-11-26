@@ -13,6 +13,7 @@ import { SequentialIds } from "@viewportai/core/testing";
 import type { Supervisor } from "@viewportai/daemon";
 import { FakeClock } from "@viewportai/daemon/testing";
 import { Gate, type GateOptions, memory } from "@viewportai/hitl";
+import { consoleChannel } from "@viewportai/hitl/console";
 import { webhook } from "@viewportai/hitl/webhook";
 import type { ConsoleRole, Scope } from "../auth/principal.js";
 import { ConsoleClient } from "../client/index.js";
@@ -80,9 +81,12 @@ export interface TestConsole {
     options?: InProcessDaemonOptions & { role?: "viewer" | "controller" },
   ): Promise<TestDaemon>;
   /** A real HITL Gate whose `console` webhook channel delivers to this Console and takes its answers back. */
-  gate(options?: Omit<GateOptions, "channels" | "clock">): Promise<TestGate>;
+  /** `protocol: "webhook"` uses HITL's plain webhook channel instead of its console channel. */
+  gate(options?: Omit<GateOptions, "channels" | "clock"> & { protocol?: "console" | "webhook" }): Promise<TestGate>;
   readonly inbox: InboxProbe;
   readonly receipts: ReceiptsProbe;
+  /** Make the next `n` outbound requests to `origin` fail as a network error would (a lost POST); 0 stops it. */
+  dropNext(origin: string, n?: number): void;
   /** Advance the fake clock and let promises settle. */
   advance(ms: number): Promise<void>;
   close(): Promise<void>;
@@ -114,8 +118,15 @@ export async function createTestConsole(
   const network = inProcessNetwork();
   /** Outbound HTTP from Console (HITL replies) routed to in-memory hosts by origin. */
   const hosts = new Map<string, (request: Request) => Promise<Response>>();
+  const drops = new Map<string, number>();
   const outbound: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
+    const origin = new URL(request.url).origin;
+    const dropping = drops.get(origin) ?? 0;
+    if (dropping > 0) {
+      drops.set(origin, dropping - 1);
+      throw new TypeError(`fetch failed: dropped by the test (${origin})`);
+    }
     const handler = hosts.get(new URL(request.url).origin);
     if (!handler) throw new TypeError(`fetch failed: no test host for ${request.url}`);
     return handler(request);
@@ -177,21 +188,33 @@ export async function createTestConsole(
       });
     },
     async gate(gateOptions = {}) {
+      const { protocol = "console", ...rest } = gateOptions as typeof gateOptions & {
+        protocol?: "console" | "webhook";
+      };
       const origin = `http://gate-${++gates}.test`;
-      const added = await app.sources.add({ kind: "hitl", name: `gate-${gates}`, reply_url: `${origin}/hitl/console` });
+      const added = await app.sources.add({
+        kind: "hitl",
+        name: `gate-${gates}`,
+        reply_url: `${origin}/hitl/console`,
+        protocol,
+      });
       const credentials = added.credentials!;
       const now = () => clock.now();
-      const channel = webhook({
-        name: "console",
-        url: credentials.webhook.url,
-        secret: credentials.webhook.secret,
-        fetch: outbound as never,
-        now,
-      });
+      // The console channel (HITL H4, H5) by default; HITL's plain webhook channel with `protocol: "webhook"`.
+      const channel =
+        "console_url" in credentials
+          ? consoleChannel({ url: credentials.console_url, fetch: outbound as never, now })
+          : webhook({
+              name: "console",
+              url: credentials.webhook.url,
+              secret: credentials.webhook.secret,
+              fetch: outbound as never,
+              now,
+            });
       const gate = new Gate({
         store: memory(),
         defaultChannel: "console",
-        ...gateOptions,
+        ...rest,
         channels: [channel],
         clock: coreClock(clock),
       } as GateOptions);
@@ -203,6 +226,9 @@ export async function createTestConsole(
     receipts: {
       kind: "receipts",
       list: () => app.services.chain.list({ scope: null, limit: 1000 }) as unknown as Record<string, unknown>[],
+    },
+    dropNext(origin, n = 1) {
+      drops.set(origin, n);
     },
     async advance(ms) {
       clock.advance(ms);

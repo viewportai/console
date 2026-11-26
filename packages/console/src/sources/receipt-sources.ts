@@ -2,6 +2,7 @@ import { fileReceipts, type Receipt, type ReceiptStore, verifyReceipts } from "@
 import { canSeeTenant, type Principal } from "../auth/principal.js";
 import { ConsoleError } from "../errors.js";
 import type { ConsoleChain } from "../receipts/chain.js";
+import type { HitlStores } from "./hitl-store.js";
 import type { SourceRecord, SourceRegistry } from "./registry.js";
 
 /** The source id of Console's own chains in the receipts routes (DESIGN 12). */
@@ -49,12 +50,21 @@ export class ReceiptSources {
   constructor(
     private readonly chain: ConsoleChain,
     private readonly sources: SourceRegistry,
+    private readonly stores: HitlStores,
   ) {}
 
-  #store(sourceId: string): { store: ReceiptStore; source?: SourceRecord } {
+  async #store(sourceId: string): Promise<{ store: ReceiptStore; source?: SourceRecord }> {
     if (sourceId === CONSOLE_CHAIN) return { store: this.chain.store };
-    const source = this.sources.require(sourceId, "receipts");
-    return { store: fileReceipts(String(source.config.path)), source };
+    const source = this.sources.require(sourceId, ["receipts", "hitl_store"]);
+    if (source.kind === "receipts" && typeof source.config.path === "string")
+      return { store: fileReceipts(source.config.path), source };
+    const hitl = await this.stores.get(source);
+    if (!hitl.receipts)
+      throw new ConsoleError(
+        "console.not_supported",
+        "This HITL store keeps no receipts; register its receipts file instead.",
+      );
+    return { store: hitl.receipts, source };
   }
 
   /** The chains a principal may see, optionally narrowed to one tenant. */
@@ -65,19 +75,24 @@ export class ReceiptSources {
 
   async list(sourceId: string, principal: Principal, query: ReceiptQuery): Promise<Receipt[]> {
     const limit = Math.min(query.limit ?? 100, 1000);
-    const { store } = this.#store(sourceId);
+    const { store } = await this.#store(sourceId);
     const out: Receipt[] = [];
-    for (const chain of await this.#chains(store, principal, query.tenant)) {
-      for await (const r of store.read({ chain, fromSeq: (query.after_seq ?? 0) + 1 })) {
-        if (matches(r, query)) out.push(r);
-        if (out.length >= limit * 4) break;
+    try {
+      for (const chain of await this.#chains(store, principal, query.tenant)) {
+        for await (const r of store.read({ chain, fromSeq: (query.after_seq ?? 0) + 1 })) {
+          if (matches(r, query)) out.push(r);
+          if (out.length >= limit * 4) break;
+        }
       }
+    } catch (cause) {
+      if (cause instanceof ConsoleError) throw cause;
+      throw new ConsoleError("console.source_unreachable", "The receipts could not be read.", { cause });
     }
     return out.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)).slice(0, limit);
   }
 
   async verify(sourceId: string, principal: Principal, tenant?: string): Promise<VerifyView> {
-    const { store, source } = this.#store(sourceId);
+    const { store, source } = await this.#store(sourceId);
     const anchor = source?.config.anchor as string | undefined;
     const chains: ChainVerify[] = [];
     try {
@@ -91,7 +106,7 @@ export class ReceiptSources {
     }
     const first = chains[0] ?? { chain: null, ok: true, count: 0, head: null };
     const broken = chains.find((c) => !c.ok);
-    const file = source ? String(source.config.path) : undefined;
+    const file = source && typeof source.config.path === "string" ? source.config.path : undefined;
     return {
       ...first,
       ok: broken === undefined,

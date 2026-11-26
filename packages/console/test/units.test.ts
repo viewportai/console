@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { FakeClock } from "@viewportai/daemon/testing";
 import { describe, expect, it } from "vitest";
 import { cidrList, headerProof, isTrusted, tailscaleSocket } from "../src/auth/proxy.js";
@@ -281,5 +284,101 @@ describe("live connection backpressure (DESIGN 5.2)", () => {
     socket.bufferedAmount = LIVE_LIMITS.closeAbove + 1;
     await live.receive(JSON.stringify({ type: "subscribe", id: "d", topic: "daemons" }));
     expect(socket.closed).toEqual([4013, "console.slow_consumer"]);
+  });
+});
+
+describe("live topics (DESIGN 5.2)", () => {
+  it("scopes session, daemon and inbox updates per principal and subscription", async () => {
+    await using tc = await createTestConsole();
+    const s = tc.app.services;
+    const info = (id: string, tenant?: string) => ({
+      id,
+      runner: "chat",
+      cwd: "/",
+      status: "running" as const,
+      created_at: "2026-01-01T00:00:00.000Z",
+      last_seq: 0,
+      pending_approvals: [],
+      ...(tenant ? { tenant } : {}),
+    });
+    s.sessions.apply("vpd_x", info("ses_1", "acme"));
+    const sent: Record<string, unknown>[] = [];
+    const socket: LiveSocket = { bufferedAmount: 0, send: (t) => sent.push(JSON.parse(t)), close: () => {} };
+    const scoped = { ...s.system, tenants: ["acme"] };
+    const live = new LiveConnection(socket, scoped, s);
+    await live.receive(JSON.stringify({ type: "subscribe", id: "d", topic: "daemons" }));
+    await live.receive(JSON.stringify({ type: "subscribe", id: "i", topic: "inbox", tenant: "acme" }));
+    await live.receive(
+      JSON.stringify({
+        type: "subscribe",
+        id: "s",
+        topic: "session",
+        daemon_id: "vpd_x",
+        session_id: "ses_1",
+        after_seq: -3,
+      }),
+    );
+    sent.length = 0;
+    s.hub.events.emit("session", { daemon_id: "vpd_x", session: info("ses_2", "globex") });
+    s.hub.events.emit("session", { daemon_id: "vpd_x", session: info("ses_1", "acme") });
+    s.hub.events.emit("daemon", { daemon_id: "vpd_gone" });
+    s.hub.events.emit("lagged", { daemon_id: "vpd_x", session_id: "ses_1", skipped_from_seq: 2, resume_from_seq: 5 });
+    s.hub.events.emit("lagged", { daemon_id: "vpd_x", session_id: "ses_9", skipped_from_seq: 2, resume_from_seq: 5 });
+    s.hub.events.emit("event", {
+      daemon_id: "vpd_x",
+      record: {
+        session_id: "ses_9",
+        seq: 1,
+        at: "2026-01-01T00:00:00.000Z",
+        event: { type: "status", status: "running", previous: null } as never,
+      },
+    });
+    const item = (tenant: string | null) => ({ key: `k_${tenant}`, tenant }) as never;
+    s.inbox.events.emit("item", item("globex"));
+    s.inbox.events.emit("item", item(null));
+    s.inbox.events.emit("item", item("acme"));
+    expect(sent.map((m) => m.type)).toEqual(["session.updated", "daemon.updated", "session.lagged", "inbox.updated"]);
+    expect(sent[1]).toMatchObject({ daemon: { daemon_id: "vpd_gone", removed: true } });
+    live.close();
+    live.close();
+  });
+});
+
+describe("source registry validation", () => {
+  it("names, kinds and stores", async () => {
+    await using tc = await createTestConsole();
+    const reg = tc.app.services.sources;
+    const dir = fs.mkdtempSync(path.join(os.homedir(), ".vpc-reg-"));
+    const project = path.join(dir, "project");
+    fs.mkdirSync(path.join(project, "runs"), { recursive: true });
+    fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "@acme/support-agent" }));
+    expect((await reg.add({ kind: "evals", dir: path.join(project, "runs") })).source.name).toBe("support-agent");
+    await expect(reg.add({ kind: "evals", dir: path.join(dir, "project", "package.json") })).rejects.toMatchObject({
+      code: "console.invalid_request",
+    });
+    await expect(reg.add({ kind: "evals", dir: dir, name: "!!" })).rejects.toMatchObject({
+      code: "console.invalid_request",
+    });
+    await expect(reg.add({ kind: "receipts" } as never)).rejects.toMatchObject({ code: "console.invalid_request" });
+    await expect(reg.add({ kind: "receipts", path: dir })).rejects.toMatchObject({ code: "console.invalid_request" });
+    await expect(reg.add({ kind: "receipts", store: "postgres://x/y", anchor: "bad" })).rejects.toMatchObject({
+      code: "console.invalid_request",
+    });
+    expect(
+      (await reg.add({ kind: "receipts", store: "postgres://ro@db/hitl", anchor: `sha256:${"a".repeat(64)}` })).source
+        .name,
+    ).toBe("hitl");
+    await expect(reg.add({ kind: "hitl" } as never)).rejects.toMatchObject({ code: "console.invalid_request" });
+    await expect(reg.add({ kind: "hitl_store" } as never)).rejects.toMatchObject({ code: "console.invalid_request" });
+    await expect(reg.add({ kind: "hitl_store", path: path.join(dir, "missing.sqlite") })).rejects.toMatchObject({
+      code: "console.invalid_request",
+    });
+    await expect(reg.add({ kind: "trajectories" } as never)).rejects.toMatchObject({ code: "console.invalid_request" });
+    expect(() => reg.require("src_missing")).toThrow(/No such source/);
+    const evals = reg.list("evals")[0]!;
+    expect(() => reg.require(evals.id, "receipts")).toThrow(/No such source/);
+    expect(await reg.hitl(evals.id)).toBeUndefined();
+    await expect(reg.rotateSecret(evals.id)).rejects.toMatchObject({ code: "console.not_found" });
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

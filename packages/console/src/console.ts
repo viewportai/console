@@ -29,6 +29,7 @@ import { createApp } from "./server/app.js";
 import { type Listening, listen } from "./server/listen.js";
 import { type Origins, originsFor } from "./server/security.js";
 import { HitlHooks } from "./sources/hitl-hooks.js";
+import { HitlStores } from "./sources/hitl-store.js";
 import { ReceiptSources } from "./sources/receipt-sources.js";
 import { type SourceInput, SourceRegistry } from "./sources/registry.js";
 import { Database } from "./store/db.js";
@@ -41,6 +42,7 @@ import {
   loadOrCreateIdentity,
   memoryVault,
 } from "./store/identity.js";
+import { loadOrCreateReviewKey, type ReviewKey } from "./store/review-key.js";
 import { type SecretBox, secretBox } from "./store/secrets.js";
 
 export interface ConsoleOptions {
@@ -100,6 +102,8 @@ export interface ConsoleServices {
   chain: ConsoleChain;
   sources: SourceRegistry;
   receipts: ReceiptSources;
+  /** HITL stores opened read-only (H2). */
+  stores: HitlStores;
   inbox: Inbox;
   hooks: HitlHooks;
   origins: Origins;
@@ -234,10 +238,14 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     const origins = originsFor(config.port, config.public_url);
     const baseUrl = () =>
       config.public_url ?? `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
-    const sources = new SourceRegistry(db, box, clock, ids, baseUrl);
+    let reviewKeyPromise: Promise<ReviewKey> | undefined;
+    const reviewKey = () => (reviewKeyPromise ??= loadOrCreateReviewKey(db, box));
+    const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey);
     for (const source of config.sources) await sources.add(source as SourceInput);
-    const receipts = new ReceiptSources(chain, sources);
+    const stores = new HitlStores();
+    const receipts = new ReceiptSources(chain, sources, stores);
     const inbox = new Inbox({
+      reviewKey,
       db,
       hub,
       registry,
@@ -250,7 +258,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       ...(options.random ? { random: options.random } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
     });
-    const hooks = new HitlHooks(db, sources, inbox, clock);
+    const hooks = new HitlHooks(db, sources, inbox, clock, reviewKey);
     const services: ConsoleServices = {
       config,
       home,
@@ -269,6 +277,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       chain,
       sources,
       receipts,
+      stores,
       inbox,
       hooks,
       origins,
@@ -332,6 +341,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
         await listening?.close();
         inbox.close();
         await hub.close();
+        await stores.close();
         db.close();
         lock?.release();
       },

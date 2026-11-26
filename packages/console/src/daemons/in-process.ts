@@ -4,7 +4,6 @@ import {
   type Action,
   APPROVAL_CHUNK_BYTES,
   canonicalAction,
-  canonicalize,
   DEFAULT_EVENTS_LIMIT,
   DEFAULT_LIST_LIMIT,
   DEFAULT_PAIR_TTL_MS,
@@ -14,7 +13,6 @@ import {
   MAX_REQUEST_ID_LENGTH,
   type PeerInfo,
   type PeerRole,
-  type PendingApprovalInfo,
   PROTOCOL_ID,
   type Push,
   parseRequest,
@@ -27,13 +25,14 @@ import {
   type Role,
   type SessionInfo,
 } from "@viewportai/daemon/protocol";
-import { eventRecord } from "@viewportai/daemon/server";
+import { eventRecord, shapeInfo } from "@viewportai/daemon/server";
 import { type Clock, isoAt, systemClock } from "../clock.js";
 import { daemonIdOf, peerIdOf } from "../pairing/keys.js";
 import { encodePairLink, type PairLink } from "../pairing/link.js";
 import type { ConsoleIdentity } from "../store/identity.js";
 import { Emitter } from "../util/emitter.js";
 import { fromBase64Url, randomBytes, timingSafeEqualText, toBase64Url, utf8, utf8Length } from "../util/encoding.js";
+import { defined } from "../util/object.js";
 import {
   type ConnectionPath,
   type ConnectionState,
@@ -107,7 +106,7 @@ const CONTROLLER_REQUESTS = new Set<RequestType>([
   "approval.respond",
 ]);
 const OWNER_REQUESTS = new Set<RequestType>(
-  [...CONTROLLER_REQUESTS, "pair.offer", "peers.list", "peers.revoke"].filter(
+  [...CONTROLLER_REQUESTS, "pair.offer", "pair.confirm", "peers.list", "peers.revoke"].filter(
     (t) => t !== "approval.respond" && t !== "peer.leave",
   ) as RequestType[],
 );
@@ -148,97 +147,8 @@ const RESULT_OVERHEAD = utf8Length(
   JSON.stringify({ type: "result", id: MESSAGE_ID_PLACEHOLDER, ok: true, data: { more: false } }),
 );
 
-/**
- * WIRE GAP (wire 3.6 "Size", daemon 5d2a278): a `SessionInfo` on the wire is at most 24 KiB: the 8 oldest pending
- * entries (with `pending_approvals_count` when more are open), each with args inline up to 2 KiB of JCS and `reason`
- * cut to 1024 code points; then `error.message`, `name`, `cwd` cut; then `attributes` dropped with
- * `attributes_truncated`. STAND-IN: a faithful copy of the daemon's `shapeInfo` (src/server/wire.ts), which is not
- * exported yet; import it when it is, so the two cannot drift.
- */
-const MAX_SESSION_INFO_BYTES = 24 * 1024;
-const MAX_INFO_PENDING = 8;
-const MAX_INFO_ARGS_BYTES = 2 * 1024;
-const CUT_CODE_POINTS = 1024;
-const LAST_RESORT_CODE_POINTS = 128;
-
-const cut = (text: string, points: number): string => {
-  if (text.length <= points) return text;
-  const all = [...text];
-  return all.length <= points ? text : all.slice(0, points).join("");
-};
-const jcsBytes = (value: unknown): number => {
-  try {
-    return utf8Length(canonicalize(value));
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-};
-const jsonBytes = (value: unknown): number => utf8Length(JSON.stringify(value));
-const byRequest = (a: PendingApprovalInfo, b: PendingApprovalInfo): number =>
-  a.requested_at < b.requested_at
-    ? -1
-    : a.requested_at > b.requested_at
-      ? 1
-      : a.approval_id < b.approval_id
-        ? -1
-        : a.approval_id > b.approval_id
-          ? 1
-          : 0;
-
-function infoPending(pending: PendingApprovalInfo): PendingApprovalInfo {
-  const small = jcsBytes(pending.action.args) <= MAX_INFO_ARGS_BYTES;
-  return {
-    ...pending,
-    ...(small ? {} : { action: { ...pending.action, args: {} }, args_truncated: true as const }),
-    ...(pending.reason === undefined ? {} : { reason: cut(pending.reason, CUT_CODE_POINTS) }),
-  };
-}
-
-function wireSession(info: SessionInfo): SessionInfo {
-  const all = [...info.pending_approvals].sort(byRequest);
-  let out: SessionInfo = {
-    ...info,
-    pending_approvals: all.slice(0, MAX_INFO_PENDING).map(infoPending),
-    ...(all.length > MAX_INFO_PENDING ? { pending_approvals_count: all.length } : {}),
-  };
-  if (jsonBytes(out) <= MAX_SESSION_INFO_BYTES) return out;
-  out = {
-    ...out,
-    ...(out.error ? { error: { ...out.error, message: cut(out.error.message, CUT_CODE_POINTS) } } : {}),
-    ...(out.name === undefined ? {} : { name: cut(out.name, CUT_CODE_POINTS) }),
-    cwd: cut(out.cwd, CUT_CODE_POINTS),
-  };
-  if (jsonBytes(out) <= MAX_SESSION_INFO_BYTES) return out;
-  if (out.attributes !== undefined) {
-    const { attributes: _dropped, ...rest } = out;
-    out = { ...rest, attributes_truncated: true } as SessionInfo;
-    if (jsonBytes(out) <= MAX_SESSION_INFO_BYTES) return out;
-  }
-  const short = (text: string) => cut(text, LAST_RESORT_CODE_POINTS);
-  const { details: _details, ...error } = out.error ?? { code: "", message: "" };
-  out = {
-    ...out,
-    runner: short(out.runner),
-    cwd: short(out.cwd),
-    ...(out.name === undefined ? {} : { name: short(out.name) }),
-    ...(typeof out.signal === "string" ? { signal: short(out.signal) } : {}),
-    ...(out.agent_session_id === undefined ? {} : { agent_session_id: short(out.agent_session_id) }),
-    ...(out.error ? { error: { ...error, code: short(error.code), message: short(error.message) } } : {}),
-    pending_approvals: out.pending_approvals.map((p) => ({
-      ...p,
-      action: {
-        ...p.action,
-        tool_name: short(p.action.tool_name),
-        ...(p.action.call_id === undefined ? {} : { call_id: short(p.action.call_id) }),
-      },
-      ...(p.reason === undefined ? {} : { reason: short(p.reason) }),
-    })),
-  };
-  while (jsonBytes(out) > MAX_SESSION_INFO_BYTES && out.pending_approvals.length > 1) {
-    out = { ...out, pending_approvals: out.pending_approvals.slice(0, -1), pending_approvals_count: all.length };
-  }
-  return out;
-}
+/** wire 3.6 "Size": the daemon's own `SessionInfo` shaping (8 oldest pending, cut strings, dropped attributes). */
+const wireSession = (info: SessionInfo): SessionInfo => shapeInfo(info);
 
 /** The wire record of a stored event: the daemon's own shaping (3.8 truncation, 3.7 large events). */
 const wireEvent = (sessionId: string, event: SessionEvent) => eventRecord(sessionId, event);
@@ -635,26 +545,24 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
       case "session.start": {
         const { runner, cwd, idempotency_key, tenant, prompt, name, model, env, resume, command, args, terminal } =
           request;
-        const runnerOptions: Record<string, unknown> = {
-          ...(command === undefined ? {} : { command }),
-          ...(args === undefined ? {} : { args }),
-          ...(terminal === undefined ? {} : { terminal }),
-          ...(request.cols === undefined ? {} : { cols: request.cols }),
-          ...(request.rows === undefined ? {} : { rows: request.rows }),
-          ...(resume === undefined ? {} : { resume }),
-        };
+        // Runner options, then the common ones, each only when given (the library treats absent and undefined alike).
         const session = await s.start(
           runner as never,
-          {
+          defined({
             cwd,
-            ...runnerOptions,
-            ...(prompt === undefined ? {} : { prompt }),
-            ...(name === undefined ? {} : { name }),
-            ...(model === undefined ? {} : { model }),
-            ...(env === undefined ? {} : { env }),
-            ...(idempotency_key === undefined ? {} : { idempotencyKey: idempotency_key }),
-            ...(tenant === undefined ? {} : { tenant }),
-          } as never,
+            command,
+            args,
+            terminal,
+            cols: request.cols,
+            rows: request.rows,
+            resume,
+            prompt,
+            name,
+            model,
+            env,
+            idempotencyKey: idempotency_key,
+            tenant,
+          }) as never,
         );
         return { data: { session: wireSession(session.info) } };
       }
@@ -679,14 +587,17 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
         return { data: { session: wireSession(info) } };
       }
       case "approval.respond": {
-        const result = await s.respond(request.approval_id, {
-          decision: request.decision,
-          resolvedBy: `peer:${channel.peerId}`,
-          ...(request.reason === undefined ? {} : { reason: request.reason }),
-          ...(request.updated_input === undefined ? {} : { updatedInput: request.updated_input }),
-          ...(request.actor === undefined ? {} : { actor: request.actor }),
-          ...(request.action_digest === undefined ? {} : { actionDigest: request.action_digest }),
-        });
+        const result = await s.respond(
+          request.approval_id,
+          defined({
+            decision: request.decision,
+            resolvedBy: `peer:${channel.peerId}` as const,
+            reason: request.reason,
+            updatedInput: request.updated_input,
+            actor: request.actor,
+            actionDigest: request.action_digest,
+          }),
+        );
         return { data: result };
       }
       case "approval.get":
@@ -698,14 +609,22 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
         if (request.direct_url !== undefined) targets.push("direct");
         if (request.relay_url !== undefined) targets.push("relay");
         return {
-          data: await this.offer({
-            ...(request.role === undefined ? {} : { role: request.role }),
-            ...(request.ttl_ms === undefined ? {} : { ttlMs: request.ttl_ms }),
-            ...(request.name === undefined ? {} : { name: request.name }),
-            targets: targets.length ? targets : ["direct"],
-          }),
+          data: await this.offer(
+            defined({
+              role: request.role,
+              ttlMs: request.ttl_ms,
+              name: request.name,
+              targets: targets.length ? targets : (["direct"] as ("direct" | "relay")[]),
+            }),
+          ),
         };
       }
+      case "pair.confirm":
+        // The in-process daemon confirms through its `confirm` option, not over the owner socket.
+        throw new WireError(
+          "daemon.invalid_request",
+          "pair.confirm is not available in process; use the confirm option.",
+        );
       case "peers.list":
         return { data: { peers: this.peers() } };
       case "peers.revoke": {

@@ -213,7 +213,7 @@ export class Pairing {
       const result = await this.pair(offer.link);
       if (hello.child_isolation === "none")
         result.warnings.push(
-          "This daemon runs agents without child isolation: they can read Console's home and act as Console.",
+          "This daemon reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key, and act as Console.",
         );
       return result;
     } finally {

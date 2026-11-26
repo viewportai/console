@@ -6,10 +6,32 @@
  *   for await (const item of vc.inbox.watch()) console.log(item.source.name, item.action.tool_name);
  */
 import type { EventRecord, SessionInfo } from "@viewportai/daemon/protocol";
+import type { Approval } from "@viewportai/hitl";
+import type { TokenRecord, UserRecord } from "../auth/auth.js";
 import type { AnswerResult, InboxItem, InboxStatus } from "../inbox/item.js";
+import type { PairingPreview } from "../pairing/link.js";
+import type { VerifyView } from "../sources/receipt-sources.js";
+import type { RunSummary, RunView } from "../trajectories/store.js";
 
+export type { Approval as HitlApproval } from "@viewportai/hitl";
+export type { TokenRecord, UserRecord } from "../auth/auth.js";
 export { Presence, type PresenceState, type SeqRange } from "../cache/presence.js";
 export type { AnswerResult, InboxItem, InboxStatus } from "../inbox/item.js";
+export type { PairingPreview } from "../pairing/link.js";
+export type { ChainVerify, VerifyView } from "../sources/receipt-sources.js";
+export type { RunStatus, RunSummary, RunView } from "../trajectories/store.js";
+
+/** A run as `runs.list` returns it: the store's summary plus the source it came from. */
+export type RunListItem = RunSummary & { source_id: string };
+
+/** `inbox.query()`: the items plus pending counts per source and each daemon's measured clock skew. */
+export interface InboxPage {
+  items: ClientInboxItem[];
+  /** Pending items per source id. */
+  counts: Record<string, number>;
+  /** Per daemon id: the daemon's clock minus Console's, in ms (DESIGN 4.6). */
+  clock_skew_ms: Record<string, number>;
+}
 
 /** An API error: `{ code, message, details? }` with the HTTP status. */
 export class ConsoleApiError extends Error {
@@ -133,13 +155,43 @@ export interface LiveSubscription extends AsyncIterable<LiveMessage> {
   close(): void;
 }
 
+export interface LiveOptions {
+  /** Called once when the socket closes, for any reason (the UI reconnects and resubscribes). */
+  onClose?: (event: { code: number; reason: string }) => void;
+}
+
+/** Which subscriptions a pushed message belongs to (DESIGN 5.2). */
+type LiveTopic =
+  | { topic: "session"; daemon_id: string; session_id: string; after_seq?: number }
+  | { topic: "inbox"; tenant?: string }
+  | { topic: "daemons" };
+
+/** Whether a pushed (non-result) message belongs to a subscription's topic. */
+export function liveMessageMatches(topic: LiveTopic, message: LiveMessage): boolean {
+  switch (message.type) {
+    case "result":
+      return false;
+    case "inbox.updated":
+      return topic.topic === "inbox" && (topic.tenant === undefined || topic.tenant === message.item.tenant);
+    case "daemon.updated":
+      return topic.topic === "daemons";
+    case "session.updated":
+      return (
+        topic.topic === "daemons" ||
+        (topic.topic === "session" && topic.daemon_id === message.daemon_id && topic.session_id === message.session.id)
+      );
+    case "event":
+    case "session.lagged":
+      return (
+        topic.topic === "session" && topic.daemon_id === message.daemon_id && topic.session_id === message.session_id
+      );
+    default:
+      return true;
+  }
+}
+
 export interface LiveClient {
-  subscribe(
-    topic:
-      | { topic: "session"; daemon_id: string; session_id: string; after_seq?: number }
-      | { topic: "inbox"; tenant?: string }
-      | { topic: "daemons" },
-  ): Promise<LiveSubscription>;
+  subscribe(topic: LiveTopic): Promise<LiveSubscription>;
   close(): void;
 }
 
@@ -199,15 +251,34 @@ export class ConsoleClient {
     return this.request("GET", "/api/v1/me");
   }
 
+  /**
+   * Local sign-in (DESIGN 3.5): exchange a single-use sign-in token (the `#t=` of a sign-in link) for a bearer
+   * session token. The server requires Console's `Origin`; browsers send it, and from Node it is set to `url`.
+   */
+  static async signIn(
+    url: string,
+    token: string,
+    options: { fetch?: typeof fetch } = {},
+  ): Promise<{ session: string; user: { id: string; role: Me["role"] } }> {
+    const base = url.replace(/\/+$/, "");
+    const anonymous = new ConsoleClient({ url: base, token: "", ...(options.fetch ? { fetch: options.fetch } : {}) });
+    return anonymous.request("POST", "/api/v1/login", { body: { token }, headers: { origin: new URL(base).origin } });
+  }
+
+  /** End this bearer session (local mode). Named tokens are revoked by an admin instead. */
+  logout(): Promise<Record<string, never>> {
+    return this.request("POST", "/api/v1/logout");
+  }
+
   // ---- daemons -------------------------------------------------------------------------------------------
   readonly daemons = {
     list: async (): Promise<DaemonView[]> =>
       (await this.request<{ daemons: DaemonView[] }>("GET", "/api/v1/daemons")).daemons,
     get: async (id: string): Promise<DaemonView> =>
       (await this.request<{ daemon: DaemonView }>("GET", `/api/v1/daemons/${enc(id)}`)).daemon,
-    preview: async (link: string) =>
-      (await this.request<{ preview: Record<string, unknown> }>("POST", "/api/v1/daemons/preview", { body: { link } }))
-        .preview,
+    /** The confirmation data of DESIGN 4.4, computed on the server from the link (admin). Nothing is dialed. */
+    preview: async (link: string): Promise<PairingPreview> =>
+      (await this.request<{ preview: PairingPreview }>("POST", "/api/v1/daemons/preview", { body: { link } })).preview,
     pair: (link: string) =>
       this.request<{
         daemon: DaemonView;
@@ -332,6 +403,19 @@ export class ConsoleClient {
       query: { status?: InboxStatus; source_id?: string; tenant?: string } = {},
     ): Promise<ClientInboxItem[]> =>
       (await this.request<{ items: InboxItem[] }>("GET", "/api/v1/inbox", { query })).items.map((i) => this.#bind(i)),
+    /** Items with the pending counts per source and each daemon's clock skew (for countdowns, DESIGN 6.4). */
+    query: async (
+      query: { status?: InboxStatus; source_id?: string; tenant?: string; limit?: number } = {},
+    ): Promise<InboxPage> => {
+      const page = await this.request<{
+        items: InboxItem[];
+        counts: Record<string, number>;
+        clock_skew_ms: Record<string, number>;
+      }>("GET", "/api/v1/inbox", { query });
+      return { items: page.items.map((i) => this.#bind(i)), counts: page.counts, clock_skew_ms: page.clock_skew_ms };
+    },
+    /** Bind answers to an item that arrived over the live socket. */
+    bind: (item: InboxItem): ClientInboxItem => this.#bind(item),
     get: async (key: string): Promise<ClientInboxItem> =>
       this.#bind((await this.request<{ item: InboxItem }>("GET", `/api/v1/inbox/${enc(key)}`)).item),
     /** The pending item that expires first, or undefined. */
@@ -385,8 +469,9 @@ export class ConsoleClient {
         { body: input },
       ),
     remove: (id: string) => this.request<Record<string, never>>("DELETE", `/api/v1/sources/${enc(id)}`),
+    /** New credentials for a HITL source: `console_url` (console protocol) or `webhook` (webhook protocol). */
     rotateSecret: (id: string) =>
-      this.request<{ console_url: string; webhook: { url: string; secret: string } }>(
+      this.request<{ console_url?: string; webhook?: { url: string; secret: string } }>(
         "POST",
         `/api/v1/sources/${enc(id)}/rotate-secret`,
       ),
@@ -394,6 +479,14 @@ export class ConsoleClient {
     file: (id: string, path: string, options: { range?: string } = {}) =>
       this.raw("GET", `/api/v1/sources/${enc(id)}/files/${path.split("/").map(enc).join("/")}`, {
         ...(options.range ? { headers: { range: options.range } } : {}),
+      }),
+    /** A `hitl_store` source's approvals, newest first, read-only. `before` is the `next` of the previous page. */
+    approvals: (
+      id: string,
+      query: { tenant?: string; status?: Approval["status"]; before?: string; limit?: number } = {},
+    ) =>
+      this.request<{ approvals: Approval[]; next: string | null }>("GET", `/api/v1/sources/${enc(id)}/approvals`, {
+        query,
       }),
     receipts: async (
       id: string,
@@ -409,21 +502,7 @@ export class ConsoleClient {
       (await this.request<{ receipts: Receipt[] }>("GET", `/api/v1/sources/${enc(id)}/receipts`, { query })).receipts,
     /** Verify every visible chain of a source (one per tenant, plus the default), or one tenant's. */
     verify: (id: string, query: { tenant?: string } = {}) =>
-      this.request<{
-        ok: boolean;
-        count: number;
-        head: { seq: number; digest: string } | null;
-        error?: { seq: number; reason: string };
-        chains: {
-          chain: string | null;
-          ok: boolean;
-          count: number;
-          head: { seq: number; digest: string } | null;
-          error?: { seq: number; reason: string };
-        }[];
-        anchor_checked: boolean;
-        command: string | null;
-      }>("GET", `/api/v1/sources/${enc(id)}/verify`, { query }),
+      this.request<VerifyView>("GET", `/api/v1/sources/${enc(id)}/verify`, { query }),
   };
 
   readonly receipts = {
@@ -451,30 +530,29 @@ export class ConsoleClient {
   readonly runs = {
     list: async (
       query: { source_id?: string; tenant?: string; status?: string; before?: string; limit?: number } = {},
-    ) => (await this.request<{ runs: Record<string, unknown>[] }>("GET", "/api/v1/runs", { query })).runs,
-    get: async (sourceId: string, trajectoryId: string) =>
-      (
-        await this.request<{ run: Record<string, unknown> }>(
-          "GET",
-          `/api/v1/runs/${enc(sourceId)}/${enc(trajectoryId)}`,
-        )
-      ).run,
+    ): Promise<RunListItem[]> => (await this.request<{ runs: RunListItem[] }>("GET", "/api/v1/runs", { query })).runs,
+    /** One stitched run. A trajectory id may exist under several tenants: `tenant` picks one. */
+    get: async (sourceId: string, trajectoryId: string, query: { tenant?: string } = {}): Promise<RunView> =>
+      (await this.request<{ run: RunView }>("GET", `/api/v1/runs/${enc(sourceId)}/${enc(trajectoryId)}`, { query }))
+        .run,
   };
 
   // ---- admin ---------------------------------------------------------------------------------------------
   readonly tokens = {
-    list: async () => (await this.request<{ tokens: Record<string, unknown>[] }>("GET", "/api/v1/tokens")).tokens,
+    list: async (): Promise<TokenRecord[]> =>
+      (await this.request<{ tokens: TokenRecord[] }>("GET", "/api/v1/tokens")).tokens,
     create: (name: string, scopes: ("read" | "control" | "approve" | "admin")[], tenants?: string[]) =>
-      this.request<{ token: string; record: Record<string, unknown> }>("POST", "/api/v1/tokens", {
+      this.request<{ token: string; record: TokenRecord }>("POST", "/api/v1/tokens", {
         body: { name, scopes, ...(tenants ? { tenants } : {}) },
       }),
     revoke: (name: string) => this.request<Record<string, never>>("DELETE", `/api/v1/tokens/${enc(name)}`),
   };
 
   readonly users = {
-    list: async () => (await this.request<{ users: Record<string, unknown>[] }>("GET", "/api/v1/users")).users,
+    list: async (): Promise<UserRecord[]> =>
+      (await this.request<{ users: UserRecord[] }>("GET", "/api/v1/users")).users,
     set: (id: string, role: "viewer" | "controller" | "admin", tenants?: string[]) =>
-      this.request<{ user: Record<string, unknown> }>("PUT", `/api/v1/users/${enc(id)}`, {
+      this.request<{ user: UserRecord }>("PUT", `/api/v1/users/${enc(id)}`, {
         body: { role, ...(tenants ? { tenants } : {}) },
       }),
   };
@@ -494,7 +572,7 @@ export class ConsoleClient {
 
   // ---- live ----------------------------------------------------------------------------------------------
   /** One WebSocket to `/api/v1/live`, authenticated with a single-use ticket (DESIGN 3.5, 5.2). */
-  async live(): Promise<LiveClient> {
+  async live(options: LiveOptions = {}): Promise<LiveClient> {
     const Ws = this.#WebSocket;
     if (!Ws) throw new ConsoleApiError(0, "console.invalid_request", "No WebSocket implementation is available.");
     const { ticket } = await this.request<{ ticket: string }>("POST", "/api/v1/live/ticket");
@@ -507,11 +585,12 @@ export class ConsoleClient {
         { once: true },
       );
     });
-    const queues = new Map<string, { push(m: LiveMessage): void; end(): void }>();
+    const queues = new Map<string, { topic: LiveTopic; push(m: LiveMessage): void; end(): void }>();
     let closed = false;
+    // Results go to the subscription that asked; pushes go only to subscriptions whose topic they belong to.
     const routeOf = (m: LiveMessage): string[] => {
       if (m.type === "result") return m.id ? [m.id] : [...queues.keys()];
-      return [...queues.keys()];
+      return [...queues.entries()].filter(([, q]) => liveMessageMatches(q.topic, m)).map(([id]) => id);
     };
     socket.addEventListener("message", (event) => {
       let message: LiveMessage;
@@ -522,9 +601,11 @@ export class ConsoleClient {
       }
       for (const id of routeOf(message)) queues.get(id)?.push(message);
     });
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", (event) => {
       closed = true;
       for (const q of queues.values()) q.end();
+      const e = event as CloseEvent;
+      options.onClose?.({ code: typeof e.code === "number" ? e.code : 1006, reason: String(e.reason ?? "") });
     });
     let next = 0;
     return {
@@ -533,7 +614,9 @@ export class ConsoleClient {
         const buffer: LiveMessage[] = [];
         let wake: (() => void) | undefined;
         let ended = closed;
+        if (closed) throw new ConsoleApiError(0, "console.invalid_request", "The live connection is closed.");
         queues.set(id, {
+          topic,
           push: (m) => {
             buffer.push(m);
             wake?.();
