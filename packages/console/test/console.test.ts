@@ -38,7 +38,7 @@ describe("createTestConsole (DESIGN 16)", () => {
     await using tc = await createTestConsole();
     const { gate, source_id } = await tc.gate({
       // A named approver on the console channel: HITL's implicit `default` approver does not accept the webhook
-      // channel's namespaced reviewers (`webhook:console:<by>`), reported to the HITL lead.
+      // channel's namespaced reviewers (`webhook:console:<by>`).
       policy: {
         approvers: { ops: { channel: "console" } },
         rules: { refunds: { ask: "issue_refund", approver: "ops", reason: "Refunds need a human" } },

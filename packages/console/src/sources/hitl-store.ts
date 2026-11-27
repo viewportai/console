@@ -3,9 +3,9 @@ import { ConsoleError } from "../errors.js";
 import type { SourceRecord } from "./registry.js";
 
 /**
- * HITL approval and receipt stores opened read-only through `@viewportai/hitl` (H2): SQLite by path, Postgres by
+ * HITL approval and receipt stores opened read-only through `@viewportai/hitl` (DESIGN 6.1): SQLite by path, Postgres by
  * DSN. No migrations run and every write raises `hitl.read_only`; pair Postgres with a read-only database role.
- * Tenant filters run in the store's own query (H8).
+ * Tenant filters run in the store's own query (DESIGN 6.1).
  */
 export const isDsn = (target: string): boolean => /^postgres(ql)?:\/\//i.test(target);
 
@@ -44,7 +44,7 @@ export class HitlStores {
     return store;
   }
 
-  /** Approvals, newest first, filtered by status and tenant in the store's query (H8). */
+  /** Approvals, newest first, filtered by status and tenant in the store's query (DESIGN 6.1). */
   async approvals(
     source: SourceRecord,
     query: { scope: readonly string[] | null; status?: Approval["status"]; cursor?: string; limit?: number },

@@ -24,10 +24,10 @@ describe("HITL stores, read-only (H2, H8)", () => {
     await log.append({ kind: "checkpoint", by: "ops" });
     await log.append({ kind: "approval_requested", approval_id: "apr_acme", tenant: "acme", by: "agent" });
     await log.append({ kind: "approval_requested", approval_id: "apr_globex", tenant: "globex", by: "agent" });
-    // HITL round 3: an operator clearing a taint is an operator_action like any other.
+    // An operator clearing a taint is an operator_action like any other.
     await log.operatorAction({ action: "history.clear_taint", by: "ops", target: "acme:session-1", tenant: "acme" });
     await writer.close();
-    // The store carries round 3's tables (hitl_secrets, hitl_taints); the read-only reader must not care.
+    // The store carries HITL's newer tables (hitl_secrets, hitl_taints); the read-only reader must not care.
     const { DatabaseSync } = await import("node:sqlite");
     const peek = new DatabaseSync(file, { readOnly: true });
     const tables = (

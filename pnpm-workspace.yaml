@@ -3,7 +3,7 @@ packages:
   - examples/ts
 onlyBuiltDependencies:
   - esbuild
-# Until these are published, they resolve to the sibling checkouts (FOUNDATIONS 10.1, leads-brief CI layout).
+# Until these are published, they resolve to the sibling checkouts (pinned in the README and ci.yml).
 overrides:
   "@viewportai/core": "link:../core/ts"
   "@viewportai/hitl": "link:../hitl/ts"

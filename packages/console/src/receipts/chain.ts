@@ -6,7 +6,6 @@ import {
   ReceiptLog,
   type ReceiptReadOptions,
   type ReceiptStore,
-  receiptRead,
   verifyReceipts,
 } from "@viewportai/hitl";
 import { type Clock, isoNow } from "../clock.js";
@@ -15,12 +14,19 @@ import type { IdGenerator } from "../ids.js";
 import { type Database, json, parseJson, type SqlValue } from "../store/db.js";
 import { hasLoneSurrogate } from "../util/text.js";
 
+/** `ReceiptStore.read`'s argument normalized: a start seq alone, or `{ chain, fromSeq, limit }` (hitl's public type). */
+function readOptions(from?: number | ReceiptReadOptions): { chain: string | null; fromSeq: number; limit: number } {
+  const o = typeof from === "number" ? { fromSeq: from } : (from ?? {});
+  const limit = o.limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(o.limit));
+  return { chain: o.chain ?? null, fromSeq: Math.max(1, Math.floor(o.fromSeq ?? 1)), limit };
+}
+
 /** The default (tenant-less) chain's key in the `receipts` table. */
 const DEFAULT_CHAIN = "";
 
 /**
  * Console's own chains: HITL's `ReceiptStore` over the `receipts` table, one hash chain per tenant plus the default
- * chain (FOUNDATIONS 12.2, HITL's per-tenant chains), compare-and-set on each chain's head (DESIGN 8.1).
+ * chain (DESIGN 3.6, HITL's per-tenant chains), compare-and-set on each chain's head (DESIGN 8.1).
  */
 export class SqliteReceiptStore implements ReceiptStore {
   constructor(private readonly db: Database) {}
@@ -65,7 +71,7 @@ export class SqliteReceiptStore implements ReceiptStore {
   }
 
   async *read(from?: number | ReceiptReadOptions): AsyncIterable<Receipt> {
-    const { chain, fromSeq, limit } = receiptRead(from);
+    const { chain, fromSeq, limit } = readOptions(from);
     let after = fromSeq - 1;
     let left = limit;
     for (;;) {
@@ -89,7 +95,7 @@ export class SqliteReceiptStore implements ReceiptStore {
   }
 }
 
-/** Kinds Console writes. `operator_action` is HITL request H1; HITL's chain rules seal and verify it unchanged. */
+/** Kinds Console writes. `operator_action` is HITL's kind for operator actions; HITL's chain rules seal and verify it unchanged. */
 export type ConsoleReceiptKind = "approval_response" | "approval_decided" | "operator_action";
 
 export interface ReceiptFilter {

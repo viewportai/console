@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/viewportai/console/security/advisories/new
+    about: Report vulnerabilities privately, never in a public issue (see SECURITY.md).
+  - name: Docs
+    url: https://github.com/viewportai/console/tree/main/docs
+    about: Concepts, guides, CLI and HTTP API reference for Viewport Console (on docs.getviewport.com from the first release).
+  - name: Question or idea for Viewport as a whole
+    url: mailto:hello@getviewport.com
+    about: For anything that is not a bug or a feature request for Console.

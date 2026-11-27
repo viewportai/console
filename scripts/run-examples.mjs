@@ -1,7 +1,9 @@
-// `make examples`: run every examples/ts/<name>/main.ts with plain node (type stripping), no API keys. Each example
-// asserts its own outcome; any non-zero exit fails the run. Requires packages/console/dist (make build or tsup).
+// `make examples`: run every examples/ts/<name>/main.ts with plain node (type stripping), then every
+// examples/python/<name>/main.py with uv (the examples/python project, which resolves the sibling hitl and core
+// checkouts from source), linted with ruff first. No API keys. Each example asserts its own outcome; any non-zero
+// exit fails the run. Requires packages/console/dist (make build or tsup) and uv for the Python ones.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
@@ -18,26 +20,89 @@ for (const key of Object.keys(env)) if (key.startsWith("VIEWPORT_")) delete env[
 const [major, minor] = process.versions.node.split(".").map(Number);
 if (major === 22 && minor < 18) env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --experimental-strip-types`.trim();
 
-const names = readdirSync(dir, { withFileTypes: true })
-  .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "main.ts")))
-  .map((e) => e.name)
-  .filter((name) => !process.argv[2] || name.includes(process.argv[2]))
-  .sort();
-let failed = 0;
-for (const name of names) {
-  const started = Date.now();
-  const result = spawnSync(process.execPath, ["--no-warnings", join(dir, name, "main.ts")], {
+const filter = (name) => !process.argv[2] || name.includes(process.argv[2]);
+const list = (folder, main) =>
+  existsSync(folder)
+    ? readdirSync(folder, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && existsSync(join(folder, e.name, main)))
+        .map((e) => e.name)
+        .filter(filter)
+        .sort()
+    : [];
+const pyDir = join(root, "examples", "python");
+const runs = [
+  ...list(dir, "main.ts").map((name) => ({
+    name: `ts/${name}`,
+    command: process.execPath,
+    args: ["--no-warnings", join(dir, name, "main.ts")],
     cwd: dir,
+  })),
+  ...list(pyDir, "main.py").map((name) => ({
+    name: `python/${name}`,
+    command: "uv",
+    args: ["run", "--project", pyDir, "python", "main.py"],
+    cwd: join(pyDir, name),
+  })),
+];
+let failed = 0;
+if (runs.some((r) => r.name.startsWith("python/"))) {
+  const lint = spawnSync("uv", ["run", "--project", pyDir, "--with", "ruff", "ruff", "check", pyDir], {
     env,
     encoding: "utf8",
-    timeout: 120_000,
   });
-  const ms = Date.now() - started;
-  if (result.status === 0) console.log(`pass ${name} (${ms} ms)`);
-  else {
+  if (lint.error) {
+    console.log("FAIL uv is not installed: the Python examples need it (https://docs.astral.sh/uv/)");
+    process.exit(1);
+  }
+  if (lint.status !== 0) {
     failed++;
-    console.log(`FAIL ${name} (exit ${result.status ?? result.signal})\n${result.stdout}${result.stderr}`);
+    console.log(`FAIL ruff on examples/python\n${lint.stdout}${lint.stderr}`);
   }
 }
-console.log(`${names.length - failed} of ${names.length} examples passed`);
+// README output blocks: a ```text block under `<!-- output: examples/<lang>/<name>/main.<ext> -->` must equal that
+// example's stdout from this run, with per-run values (peer ids, digests) normalized.
+const readme = readFileSync(join(root, "README.md"), "utf8");
+const outputs = new Map();
+for (const m of readme.matchAll(
+  /<!-- output: examples\/(ts|python)\/([\w-]+)\/main\.(?:ts|py) -->\s*```text\n([\s\S]*?)```/g,
+))
+  outputs.set(`${m[1]}/${m[2]}`, m[3]);
+const normalize = (text) =>
+  text
+    .replace(/vpp_[a-z0-9]{26}/g, "vpp_<id>")
+    .replace(/sha256:[0-9a-f]{64}/g, "sha256:<digest>")
+    .trim();
+let checkedOutputs = 0;
+let passed = 0;
+for (const run of runs) {
+  const started = Date.now();
+  const result = spawnSync(run.command, run.args, { cwd: run.cwd, env, encoding: "utf8", timeout: 120_000 });
+  const ms = Date.now() - started;
+  const shown = outputs.get(run.name);
+  if (result.status === 0 && shown !== undefined) {
+    checkedOutputs++;
+    if (normalize(shown) !== normalize(result.stdout)) {
+      failed++;
+      console.log(
+        `FAIL ${run.name}: README's output block differs from this run\n--- README\n${shown}--- run\n${result.stdout}`,
+      );
+      continue;
+    }
+  }
+  if (result.status === 0) {
+    passed++;
+    console.log(`pass ${run.name} (${ms} ms)`);
+  } else {
+    failed++;
+    console.log(`FAIL ${run.name} (exit ${result.status ?? result.signal})\n${result.stdout}${result.stderr}`);
+  }
+}
+const names = runs;
+// Only on a full run: with a name filter, the other examples did not run.
+for (const name of process.argv[2] ? [] : outputs.keys())
+  if (!runs.some((r) => r.name === name)) {
+    failed++;
+    console.log(`FAIL README has an output block for ${name}, which is not an example that ran`);
+  }
+console.log(`${passed} of ${names.length} examples passed, ${checkedOutputs} README outputs matched`);
 process.exit(failed === 0 && names.length > 0 ? 0 : 1);

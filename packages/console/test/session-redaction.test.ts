@@ -4,11 +4,10 @@ import { describe, expect, it } from "vitest";
 import type { DaemonTransport } from "../src/daemons/transport.js";
 import { createTestConsole, TEST_CONSOLE_URL } from "../src/testing/index.js";
 
-/** Regression tests for the second re-review (M2, M3, M4, L1). */
 const SECRET = "Bearer abcdefghijklmnopqrstuvwxyz0123456789";
 const RAW = "abcdefghijklmnopqrstuvwxyz0123456789";
 
-describe("second re-review M2: every SessionInfo write is redacted", () => {
+describe("every SessionInfo write is redacted", () => {
   it("a stop response never stores or returns a raw SessionInfo", async () => {
     const { createTestSupervisor, exit, fakeRunner, waitForInput } = await import("@viewportai/daemon/testing");
     const { until } = await import("../src/testing/index.js");
@@ -50,7 +49,7 @@ describe("second re-review M2: every SessionInfo write is redacted", () => {
   });
 });
 
-describe("second re-review M3: approval reasons, rebuilt approvals and dropped events", () => {
+describe("approval reasons, rebuilt approvals and dropped events", () => {
   it("redacts reasons, marks rebuilt approvals redacted, and keeps approvals whose event a hook drops", async () => {
     const { until } = await import("../src/testing/index.js");
     // Drop every approval_requested event for the "drop" tool; the built-in redaction does the rest.
@@ -149,7 +148,7 @@ describe("second re-review M3: approval reasons, rebuilt approvals and dropped e
   });
 });
 
-describe("second re-review M4: the re-pair probe never dials a forbidden target", () => {
+describe("the re-pair probe never dials a forbidden target", () => {
   it("refuses a metadata direct target in session-mode connect and in the probe", async () => {
     const { clientNetwork } = await import("../src/daemons/client-network.js");
     const { loadOrCreateIdentity, memoryVault } = await import("../src/store/identity.js");
@@ -171,7 +170,7 @@ describe("second re-review M4: the re-pair probe never dials a forbidden target"
   });
 });
 
-describe("second re-review L1: removing a user is a grant of default_role", () => {
+describe("removing a user is a grant of default_role", () => {
   it("an approve-less admin cannot remove a proxy user when default_role carries approve", async () => {
     await using tc = await createTestConsole({
       auth: "header",

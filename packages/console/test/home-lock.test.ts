@@ -5,8 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { HomeLock } from "../src/store/home.js";
 
-/** Regression test for the final adversarial review: M7 (a crashed process never leaves a stale lock). */
-describe("review: the home lock is released by the OS (M7)", () => {
+describe("the home lock is released by the OS", () => {
   it("blocks while another process holds it, and frees itself when that process is killed", async () => {
     const home = fs.mkdtempSync(path.join(os.homedir(), ".vpc-lock-"));
     try {

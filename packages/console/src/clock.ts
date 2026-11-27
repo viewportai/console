@@ -1,5 +1,5 @@
 /**
- * Time, injectable so every wait is deterministic in tests (FOUNDATIONS 12.1). The same shape as the daemon's
+ * Time, injectable so every wait is deterministic in tests (DESIGN 16). The same shape as the daemon's
  * `Clock`, so one `FakeClock` from `@viewportai/daemon/testing` drives a test supervisor and a test Console together.
  */
 export interface Clock {

@@ -7,6 +7,10 @@ description: viewport-console commands, flags and exit codes.
 viewport-console [command] [options]
 ```
 
+Console needs Node 22.13 or later (`node:sqlite`); on an older Node the CLI exits with `Console needs Node 22.13 or
+later for node:sqlite; you have <version>`. Until Console is published, run it from a source build:
+`alias viewport-console="node $PWD/packages/console/dist/cli/bin.js"` from the `console/` checkout.
+
 With no command, `viewport-console` runs `serve`. Every other command talks to the running Console when one is
 running (it finds it through `<home>/server.json`). Otherwise it opens the home directly. The CLI authenticates with
 its own token in `<home>/cli-token` (0600), whose scopes are `read`, `control` and `admin`, never `approve`. It can
@@ -42,10 +46,11 @@ rotating.
 | Option | Meaning |
 |---|---|
 | `--home <dir>` | Console's home. Default `VIEWPORT_CONSOLE_HOME`, else `~/.viewport/console` |
-| `--host <h>`, `--port <p>` | Bind address for `serve` (default `127.0.0.1:7071`) |
+| `--host <h>`, `--port <p>` | Bind address for `serve` (default `127.0.0.1:7071`; `--port 0` picks a free port) |
 | `--no-open` | Do not open the browser |
 | `--no-pair` | Do not pair the local daemon on start |
 | `--no-sources` | Do not register `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` |
+| `--no-link` | Print no sign-in link (what `up` uses, since its output goes to `console.log`) |
 | `--json` | Machine-readable output |
 | `--name`, `--reply-url`, `--webhook`, `--scopes`, `--tenants` | Arguments of `sources add` and `tokens add` |
 

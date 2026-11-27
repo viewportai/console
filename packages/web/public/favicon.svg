@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <!--
-    Viewport — favicon / app icon.
+    Viewport: favicon and app icon.
 
     Layout:
       • Rounded white backplate fills the full canvas (edge to edge),
         rx=114 (≈22.3 % of side, matching the iOS / macOS squircle).
-        The corners outside the squircle are transparent — viewers
+        The corners outside the squircle are transparent, so viewers
         with non-white backgrounds see the rounded shape correctly.
       • Mark is wrapped in `translate(54 52) scale(0.80)` so it sits
-        inside ~10 % safe-area padding within the backplate — comfortable
+        inside ~10 % safe-area padding within the backplate: comfortable
         breathing room without making the mark feel tiny.
   -->
   <rect width="512" height="512" rx="114" ry="114" fill="white"/>

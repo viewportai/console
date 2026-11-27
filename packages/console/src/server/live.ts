@@ -115,7 +115,7 @@ export class LiveConnection {
     );
   }
 
-  /** Re-check the principal every 30 s: a revoked token or a removed user loses its stream (review M2). */
+  /** Re-check the principal every 30 s: a revoked token or a removed user loses its stream. */
   #armRecheck(): void {
     this.#recheck = this.deps.clock.setTimeout(() => {
       void this.#refresh().finally(() => {

@@ -2,8 +2,7 @@ import { standardWebhookHeaders } from "@viewportai/hitl/crypto";
 import { describe, expect, it } from "vitest";
 import { createTestConsole } from "../src/testing/index.js";
 
-/** Regression test for the final adversarial review: M6 (inbox paging and counts under tenant scope). */
-describe("review: inbox pages and counts are tenant-scoped in the query (M6)", () => {
+describe("inbox pages and counts are tenant-scoped in the query", () => {
   it("fills a page with visible items and counts only visible ones", async () => {
     await using tc = await createTestConsole();
     const admin = await tc.as("ada", "admin");

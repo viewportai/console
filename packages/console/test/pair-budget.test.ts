@@ -10,7 +10,7 @@ const store = { get: async () => undefined, set: async () => {}, list: async () 
 
 /**
  * The direct budget (DESIGN 4.2) bounds reaching the target, not the operator: under `pair --confirm` the daemon
- * holds the first message until a person decides, which takes longer than any connect budget (e2e flake, lead).
+ * holds the first message until a person decides, which takes longer than any connect budget.
  */
 describe("pairing over Direct: the budget covers reaching the daemon, not the operator's confirmation", () => {
   it("pairs when the operator confirms after the direct budget has passed", async () => {

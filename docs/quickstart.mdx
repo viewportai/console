@@ -1,41 +1,90 @@
 ---
 title: Quickstart
-description: Pair the daemon on this machine, stream a session, and answer its approval from the inbox.
+description: Run a daemon and Console from source, pair them, watch a session live, and answer approvals from the inbox.
 ---
 
-Every step below is a runnable example in `examples/ts/`. `make examples` runs all of them with no API keys:
-scripted agents, real daemons and a real Console in one process.
+## Before you start
 
-## 1. Start Console and pair this machine's daemon
+- **Node 22.13 or later.** Console uses `node:sqlite`. On an older Node it stops at once with
+  `Console needs Node 22.13 or later for node:sqlite; you have 22.12.0`.
+- **From source until the first release.** Console is not on npm yet; the first release is planned for December
+  2026. Build it with the README's [Install](https://github.com/viewportai/console#install) steps; the commands below
+  run from that `console/` checkout.
+- **The daemon.** Console pairs with Viewport Daemon 0.32.0, the rebuild planned for the same release. The
+  `viewport-daemon` package on npm today is 0.31.0, an earlier daemon with a different CLI (it ships only `vpd`), so
+  use the 0.32.0 checkout from the same Install steps. Nothing below needs an API key.
 
-The CLI does this on start. The library call is `app.daemons.pairLocal()`. Console reads the daemon's owner
-token, which must be 0600 and owned by you, and opens its local Unix socket. It asks for a single-use offer, checks
-the offer's key against the daemon's `hello`, and redeems it over Direct. Console then holds a `controller`
-pairing, never the owner token.
+Both CLIs run through aliases until they are published. Set `DAEMON` to your daemon checkout:
+
+```bash
+DAEMON=/path/to/your/daemon/checkout
+alias viewport-console="node $PWD/packages/console/dist/cli/bin.js"
+alias viewport-daemon="node $DAEMON/dist/cli/bin.js"
+```
+
+Throwaway homes keep an existing setup untouched: `VIEWPORT_HOME` is the daemon's home (Console reads it too, to
+find the daemon on this machine), and `--home` is Console's.
+
+## 1. Start the daemon
+
+```bash
+export VIEWPORT_HOME=~/vpd-try
+viewport-daemon up
+#  Started the daemon (pid 13405); log /Users/you/vpd-try/daemon.log.
+#  Daemon     running (pid 13405)
+#  ID         vpd_hvlyqpmxo46vq2yhw6btocyzs3
+```
+
+## 2. Start Console and pair the daemon
+
+In the same shell (so `VIEWPORT_HOME` is set):
+
+```bash
+viewport-console serve --home ~/vpc-try
+#  Viewport Console  http://127.0.0.1:7071
+#  Paired this machine's daemon  Mac  vpd_hvly qpmx o46v q2yh w6bt ocyz s3  controller
+#  Undo: viewport-console daemons rm <id>, or run with --no-pair.
+#  Sign in: http://127.0.0.1:7071/login#t=...
+```
+
+Open the sign-in link (single use, 10 minutes; `viewport-console --home ~/vpc-try open` prints a new one). On start
+Console reads the daemon's owner token (0600, owned by you), asks it over its local socket for a single-use offer,
+checks the offer's key against the daemon's `hello`, and redeems it. Console then holds a `controller` pairing,
+never the owner token. Node may also print an `ExperimentalWarning` for `node:sqlite`; it is harmless.
+
+## 3. Watch a session live
+
+In a second shell (set the aliases and `VIEWPORT_HOME` again):
+
+```bash
+viewport-daemon start command --cwd "$PWD" -- npm --version
+viewport-daemon start claude-code "fix the failing test"   # needs Claude Code installed and signed in
+```
+
+Both show up live in Console's Sessions. When an agent asks to run a tool, the approval lands in the Inbox.
+
+## 4. The same from code
+
+Every flow above is also a runnable example; `make examples` runs them all with scripted agents, real daemons and a
+real Console in one process. Pairing this machine's daemon and streaming a session:
 
 <include lang="ts" meta='title="examples/ts/pair-local-daemon/main.ts"'>../examples/ts/pair-local-daemon/main.ts#pair</include>
 
-## 2. Watch a session live
-
-Sessions stream through `/api/v1/live`, one WebSocket per tab or script, authenticated with a single-use ticket.
-
 <include lang="ts" meta='title="examples/ts/pair-local-daemon/main.ts"'>../examples/ts/pair-local-daemon/main.ts#stream</include>
 
-## 3. Answer an approval
-
-When the agent asks to run a tool, the approval lands in the inbox. A named token with the `approve` scope can
-answer from a script. Its answers are recorded as `console:token:<name>`.
+Answering an approval with a named token that holds the `approve` scope (answers are recorded as
+`console:token:<name>`), then verifying Console's receipt chain:
 
 <include lang="ts" meta='title="examples/ts/answer-daemon-approval/main.ts"'>../examples/ts/answer-daemon-approval/main.ts#answer</include>
 
-Every answer adds entries to Console's receipt chain, and the chain verifies on read:
-
 <include lang="ts" meta='title="examples/ts/answer-daemon-approval/main.ts"'>../examples/ts/answer-daemon-approval/main.ts#verify</include>
 
-With a real daemon instead of the example's in-process one:
+From Python, a HITL gate answered in Console: see [Answer HITL approvals](./guides/hitl).
+
+## 5. Clean up
 
 ```bash
-viewport-daemon up
-node packages/console/dist/cli/bin.js          # pairs the daemon above on start
-viewport-daemon start claude-code "fix the failing test"
+viewport-console --home ~/vpc-try down    # or Ctrl-C in its shell
+viewport-daemon down
+rm -rf ~/vpc-try ~/vpd-try
 ```

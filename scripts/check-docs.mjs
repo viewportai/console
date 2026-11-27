@@ -1,8 +1,10 @@
-// `make docs` (FOUNDATIONS 11, leads-brief "Examples and docs convention"): docs pull code from examples/ by
+// `make docs` (DESIGN 14): docs pull code from examples/ by
 // reference, never by copy. Fails on: a fenced ts/tsx/js/python block in docs/; an <include> whose file is missing,
 // outside examples/, has no lang, or names a region the file does not mark; an em dash in README.md or docs/;
 // an .mdx page without title and description frontmatter; a broken relative link; a page missing from meta.json.
-// README.md is held to the same code rule: it shows shell commands only, and its code lives in examples/.
+// README.md is held to the same rule, rendered for GitHub: each ts/js/python block there sits right under a
+// `<!-- region: examples/<path>#<region>[,<region>] -->` marker and must equal those regions of the example, so the
+// README never shows code that `make examples` does not run.
 // Fences are found indented or not, with backticks or tildes. A region must open, then close, in that order.
 // Adapted from viewportai/evals scripts/check-docs.mjs.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -24,22 +26,41 @@ walk("docs");
 
 /** Whether `region` opens and a later `#endregion` closes it (nested regions closed in between are skipped). */
 function regionClosed(src, region) {
+  return regionText(src, region) !== undefined;
+}
+
+// `// #region name` (TS) and `# region name` (Python, as ruff formats it).
+const OPEN = /^\s*(?:\/\/\s*#|#\s*)region\b\s*(\S*)\s*$/;
+const CLOSE = /^\s*(?:\/\/\s*#|#\s*)endregion\b/;
+
+/** The lines of `region` (nested markers dropped), dedented; undefined when it does not open and then close. */
+function regionText(src, region) {
   const lines = src.split("\n");
-  const start = lines.findIndex((l) => new RegExp(`^\\s*(//|#)\\s*#region ${region}\\s*$`).test(l));
-  if (start < 0) return false;
+  const start = lines.findIndex((l) => OPEN.exec(l)?.[1] === region);
+  if (start < 0) return undefined;
   let depth = 0;
+  const body = [];
   for (const l of lines.slice(start + 1)) {
-    if (/^\s*(\/\/|#)\s*#region\b/.test(l)) depth++;
-    else if (/^\s*(\/\/|#)\s*#endregion\b/.test(l)) {
-      if (depth === 0) return true;
-      depth--;
+    if (OPEN.test(l)) {
+      depth++;
+      continue;
     }
+    if (CLOSE.test(l)) {
+      if (depth === 0) {
+        const indent = Math.min(...body.filter((b) => b.trim()).map((b) => b.match(/^ */)[0].length));
+        return body.map((b) => b.slice(indent)).join("\n");
+      }
+      depth--;
+      continue;
+    }
+    body.push(l);
   }
-  return false;
+  return undefined;
 }
 
 let failed = 0;
 let includes = 0;
+let readmeBlocks = 0;
 let pages = 0;
 const fail = (msg) => {
   failed++;
@@ -72,9 +93,36 @@ for (const file of files) {
     if (![base, `${base}.mdx`, join(base, "index.mdx")].some((c) => existsSync(c)))
       fail(`${file}: broken link ${m[1]}`);
   }
-  for (const m of text.matchAll(fence))
-    if (["python", "py", "ts", "tsx", "typescript", "js", "javascript", "jsx", "mjs"].includes(m[3].toLowerCase()))
+  for (const m of text.matchAll(fence)) {
+    if (!["python", "py", "ts", "tsx", "typescript", "js", "javascript", "jsx", "mjs"].includes(m[3].toLowerCase()))
+      continue;
+    if (file.startsWith("docs")) {
       fail(`${file}: fenced ${m[3]} block; include it from examples/ with <include> instead`);
+      continue;
+    }
+    // README: the block must be the regions its marker names, verbatim.
+    const before = text.slice(0, m.index).trimEnd().split("\n").at(-1) ?? "";
+    const marker = /^<!-- region: (examples\/[^#\s]+)#([\w,-]+) -->$/.exec(before.trim());
+    if (!marker) {
+      fail(`${file}: fenced ${m[3]} block without a <!-- region: examples/...#name --> marker above it`);
+      continue;
+    }
+    readmeBlocks++;
+    const abs = join(root, marker[1]);
+    if (!existsSync(abs)) {
+      fail(`${file}: region marker names a missing file: ${marker[1]}`);
+      continue;
+    }
+    const src = readFileSync(abs, "utf8");
+    const parts = marker[2].split(",").map((r) => regionText(src, r));
+    if (parts.some((p) => p === undefined)) {
+      fail(`${file}: region "${marker[2]}" not found, or not closed, in ${marker[1]}`);
+      continue;
+    }
+    const expected = parts.join("\n\n").trim();
+    const shown = m[5].trimEnd();
+    if (shown !== expected) fail(`${file}: the ${m[3]} block under ${marker[1]}#${marker[2]} differs from the example`);
+  }
   if (!file.startsWith("docs")) continue;
   for (const m of prose.matchAll(/<include([^>]*)>([^<]+)<\/include>/g)) {
     includes++;
@@ -92,5 +140,7 @@ for (const file of files) {
 }
 for (const slug of listed)
   if (!existsSync(join(root, "docs", `${slug}.mdx`))) fail(`docs/meta.json lists ${slug}, which has no page`);
-console.log(`${pages} pages, ${includes} includes checked${failed ? `, ${failed} problems` : ", no problems"}`);
+console.log(
+  `${pages} pages, ${includes} includes, ${readmeBlocks} README blocks checked${failed ? `, ${failed} problems` : ", no problems"}`,
+);
 process.exit(failed === 0 ? 0 : 1);

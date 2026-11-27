@@ -1,4 +1,4 @@
-// Route a Viewport HITL gate's approvals to Console with one environment variable (DESIGN 6.1, HITL H4 and H5):
+// Route a Viewport HITL gate's approvals to Console with one environment variable (DESIGN 6.1):
 // the gate delivers HMAC-signed requests, Console answers with Ed25519-signed reviews only Console can make, the
 // gated tool runs with the approved args, and both receipt chains verify. Mirrors HITL's console-review example.
 import assert from "node:assert/strict";

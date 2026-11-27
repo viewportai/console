@@ -1,4 +1,4 @@
-# One task interface (FOUNDATIONS 10.2). `make check` runs everything in order.
+# One task interface: `make check` runs everything CI runs, in order (see CONTRIBUTING.md).
 # Console needs Node >= 22.13 (unflagged node:sqlite). `.nvmrc` names the version CI and local runs use.
 PNPM := corepack pnpm
 PKG := packages/console
@@ -19,7 +19,7 @@ fix:
 	$(PNPM) exec biome check --write .
 
 lint:
-	$(PNPM) exec biome check .
+	$(PNPM) exec biome check --error-on-warnings .
 	node $(WEB)/scripts/check-safety.mjs
 
 types: node-version

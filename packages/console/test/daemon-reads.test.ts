@@ -4,8 +4,7 @@ import type { DaemonTransport } from "../src/daemons/transport.js";
 import { createTestConsole, until } from "../src/testing/index.js";
 import { FAKE_ANTHROPIC_KEY, FAKE_ANTHROPIC_PREFIX } from "./support/fake-secrets.js";
 
-/** Regression tests for the final adversarial review: H3, M3. */
-describe("review: redaction on every read path (H3)", () => {
+describe("redaction on every read path", () => {
   it("redacts events read through from the daemon when the cache does not hold them", async () => {
     await using tc = await createTestConsole({
       cache: { output: false },
@@ -30,7 +29,7 @@ describe("review: redaction on every read path (H3)", () => {
   });
 });
 
-describe("review: answers never wait behind reads (M3)", () => {
+describe("answers never wait behind reads", () => {
   it("keeps a priority lane for approval.respond and control when reads fill the normal lane", async () => {
     await using tc = await createTestConsole();
     const resolved: string[] = [];
@@ -100,7 +99,7 @@ describe("review: answers never wait behind reads (M3)", () => {
   });
 });
 
-describe("review: approval.get is bounded (LOW)", () => {
+describe("approval.get is bounded", () => {
   it("refuses an action larger than the cap or one that needs too many chunks", async () => {
     await using tc = await createTestConsole();
     const { MAX_APPROVAL_BYTES, MAX_APPROVAL_CHUNKS } = await import("../src/daemons/hub.js");

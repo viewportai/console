@@ -1,0 +1,12 @@
+# Refunds over $50 wait for a person in Viewport Console. The local Console user answers as console:local.
+approvers:
+  ops:
+    channel: console
+    members: ["console:local"]
+rules:
+  refunds: { allow: issue_refund }
+  large-refunds:
+    ask: issue_refund
+    when: { args: { amount: { gt: 50 } } }
+    approver: ops
+    reason: Refunds over $50 need ops

@@ -8,8 +8,7 @@ import { fileVault } from "../src/store/identity.js";
 import { loadOrCreateReviewKey } from "../src/store/review-key.js";
 import { secretBox } from "../src/store/secrets.js";
 
-/** Regression tests for the final adversarial review: M5 (secrets at rest). */
-describe("review: secrets at rest (M5)", () => {
+describe("secrets at rest", () => {
   it("lists plaintext secrets, seals them on start once a key is set, and reports it truthfully", async () => {
     const home = fs.mkdtempSync(path.join(os.homedir(), ".vpc-secrets-"));
     try {

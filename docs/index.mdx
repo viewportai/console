@@ -6,7 +6,7 @@ description: A local, self-hostable control plane for agents you run yourself. P
 Status: **In development**. Nothing is published to npm yet; run it from source.
 
 Console is one server process with a SQLite file in its home directory. It pairs with your
-[Viewport Daemons](https://docs.getviewport.com/daemon), shows their sessions live, and gathers every pending
+Viewport Daemons, shows their sessions live, and gathers every pending
 approval (daemon tool calls and Viewport HITL gates) into one inbox. Each answer is written to a hash-chained
 receipt log. It also serves Evals results directories and receipt chains read-only. No account, no hosted
 service, no telemetry.

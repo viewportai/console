@@ -33,12 +33,18 @@ const USAGE = `viewport-console [command] [options]
   daemons [rm <id>]        list or remove paired daemons
   sources [add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>]
            [--webhook] | rm <id>]
-  tokens [add <name> --scopes read,control | rm <name>]
+  tokens [add <name> --scopes read,control [--tenants a,b] | rm <name>]
   receipts [verify | anchor]
-  identity [rotate]
+  identity                 print Console's fingerprint and where its key is stored
   doctor
 
-Options: --home <dir>  --host <h>  --port <p>  --no-open  --no-pair  --no-sources  --json`;
+Options:
+  --home <dir>   Console's home (default VIEWPORT_CONSOLE_HOME, else ~/.viewport/console)
+  --host <h>  --port <p>   where serve listens (default 127.0.0.1:7071; --port 0 picks a free port)
+  --no-open      do not open the browser        --no-pair     do not pair this machine's daemon
+  --no-sources   do not add ./.viewport sources --no-link     print no sign-in link (what up uses)
+  --tenants      tokens add: limit the token to these tenants
+  --json         machine-readable output`;
 
 interface Flags {
   home?: string;
@@ -53,7 +59,6 @@ interface Flags {
   "reply-url"?: string;
   scopes?: string;
   tenants?: string;
-  force: boolean;
   webhook: boolean;
 }
 
@@ -74,7 +79,6 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       "reply-url": { type: "string" },
       scopes: { type: "string" },
       tenants: { type: "string" },
-      force: { type: "boolean", default: false },
       webhook: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -95,7 +99,6 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       ...(values["reply-url"] ? { "reply-url": values["reply-url"] } : {}),
       ...(values.scopes ? { scopes: values.scopes } : {}),
       ...(values.tenants ? { tenants: values.tenants } : {}),
-      force: values.force ?? false,
       webhook: values.webhook ?? false,
     },
   };
@@ -402,7 +405,7 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
       }
       if (shown.length) io.out(`Showing ${shown.join(" and ")}`);
     }
-    // `up` runs serve with --no-link: a sign-in link is a credential and its output goes to console.log (review LOW).
+    // `up` runs serve with --no-link: a sign-in link is a credential and its output goes to console.log.
     if (app.services.auth.mode === "local" && !flags.link) io.out("Sign in: run `viewport-console open`.");
     else if (app.services.auth.mode === "local") {
       const link = await app.signInLink();

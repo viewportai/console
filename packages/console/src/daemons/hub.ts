@@ -82,7 +82,7 @@ class DaemonConnection {
   /** Requests in flight and those waiting for a slot: the daemon stops reading at 32 per connection (wire 3.3). */
   inFlight = 0;
   readonly waiting: (() => void)[] = [];
-  /** The priority lane: answers and control never wait behind reads (review M3). */
+  /** The priority lane: answers and control never wait behind reads. */
   priorityInFlight = 0;
   readonly priorityWaiting: (() => void)[] = [];
 
@@ -256,7 +256,7 @@ export class DaemonHub {
   }
 
   /**
-   * The one way a `SessionInfo` is stored (second re-review M2): redact (M-A), then apply and announce. Returns the
+   * The one way a `SessionInfo` is stored: redact (DESIGN 3.3), then apply and announce. Returns the
    * redacted copy, which is also what HTTP responses carry.
    */
   applySession(daemonId: string, raw: SessionInfo): SessionInfo {
@@ -477,7 +477,7 @@ export class DaemonHub {
     let offset = 0;
     let total = 0;
     for (let n = 0; ; n++) {
-      // Bounded: a daemon cannot make Console fetch or hold an unbounded action (review, approval.get caps).
+      // Bounded: a daemon cannot make Console fetch or hold an unbounded action.
       if (n >= MAX_APPROVAL_CHUNKS)
         throw new ConsoleError("console.daemon_error", "The daemon's action needs too many approval.get chunks.", {
           details: { daemon_id: daemonId, max_chunks: MAX_APPROVAL_CHUNKS },

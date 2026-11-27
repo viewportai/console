@@ -125,7 +125,7 @@ export class Pairing {
         await forgetNew();
         throw this.#failure(error);
       }
-      // Ambiguous re-pair (re-review L-A): the offer may be burned with the new role committed. Dial the link's
+      // Ambiguous re-pair: the offer may be burned with the new role committed. Dial the link's
       // targets in session mode; only a daemon that answers there replaces the old record, which otherwise stays.
       if (existed) {
         const adopted = await this.#verifyNewTargets(link, daemonId, fields);
@@ -152,7 +152,7 @@ export class Pairing {
     daemonId: string,
     fields: Parameters<DaemonRegistry["upsert"]>[0],
   ): Promise<boolean> {
-    // The probe dials the link's targets: only ones the SSRF guard allows (second re-review M4).
+    // The probe dials the link's targets: only ones the SSRF guard allows.
     const allowed = async (url: string | undefined) =>
       url !== undefined &&
       (await assertDialable(url, this.o.lookup).then(

@@ -5,8 +5,7 @@ import { fileReceipts, ReceiptLog } from "@viewportai/hitl";
 import { describe, expect, it } from "vitest";
 import { createTestConsole } from "../src/testing/index.js";
 
-/** Regression test for the final adversarial review: receipts paging across chains (LOW). */
-describe("review: receipts page across chains with a stable cursor", () => {
+describe("receipts page across chains with a stable cursor", () => {
   it("returns every receipt of every chain exactly once, page by page, and never stops early", async () => {
     const dir = fs.mkdtempSync(path.join(os.homedir(), ".vpc-receipts-"));
     try {

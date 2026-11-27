@@ -154,7 +154,7 @@ export class HitlHooks {
   }
 
   /**
-   * `GET /hooks/hitl/:source_id/approvals/:approval_id`: the gate pulls what Console holds (H7). On the console
+   * `GET /hooks/hitl/:source_id/approvals/:approval_id`: the gate pulls what Console holds (DESIGN 6.1). On the console
    * channel the request is HMAC-signed over `GET approvals/<id>` and the answer is Ed25519-signed by Console, with
    * the reviews Console holds (so a review POST the gate never received still counts). The plain webhook path
    * answers each item's status, HMAC-checked over an empty body.

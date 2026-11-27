@@ -1,7 +1,7 @@
 import { ViewportError } from "@viewportai/core";
 
 /**
- * Stable Console error codes (FOUNDATIONS 6). Each maps to one HTTP status in the API, so the server, the client and
+ * Stable Console error codes (DESIGN 12). Each maps to one HTTP status in the API, so the server, the client and
  * the CLI agree on what a failure means.
  */
 export const CONSOLE_ERRORS = {

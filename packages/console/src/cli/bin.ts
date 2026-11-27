@@ -1,6 +1,15 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { runCli } from "./main.js";
+
+import { nodeTooOld } from "./node-version.js";
+
+// Checked before anything loads node:sqlite, which older Nodes lack (it would fail with an import error instead).
+const tooOld = nodeTooOld(process.versions.node);
+if (tooOld) {
+  process.stderr.write(`${tooOld}\n`);
+  process.exit(1);
+}
+const { runCli } = await import("./main.js");
 
 const openUrl = (url: string): void => {
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";

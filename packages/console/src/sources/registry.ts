@@ -38,7 +38,7 @@ export interface SourceRecord {
  */
 export type HitlCredentials = { console_url: string } | { webhook: { url: string; secret: string } };
 
-/** How a gate talks to Console: HITL's `consoleChannel()` (H4, H5) or its plain `webhook` channel. */
+/** How a gate talks to Console: HITL's `consoleChannel()` (DESIGN 6.1) or its plain `webhook` channel. */
 export type HitlProtocol = "console" | "webhook";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/;
@@ -219,7 +219,7 @@ export class SourceRegistry implements HitlSourceLookup {
       }
       case "receipts": {
         if (input.store !== undefined) {
-          // A HITL SQLite file or Postgres DSN, read through HITL's read-only store (H2), per-tenant chains (H8).
+          // A HITL SQLite file or Postgres DSN, read through HITL's read-only store (DESIGN 6.1), per-tenant chains (DESIGN 6.1).
           const store = isDsn(input.store) ? input.store : realFile(input.store, "Receipt store");
           if (input.anchor !== undefined && !/^sha256:[0-9a-f]{64}$/.test(input.anchor))
             throw new ConsoleError("console.invalid_request", "anchor is sha256:<64 hex>.");
@@ -281,7 +281,7 @@ export class SourceRegistry implements HitlSourceLookup {
     const base = new URL(this.baseUrl());
     if (source.config.protocol === "webhook")
       return { webhook: { url: new URL(`/hooks/hitl/${source.id}`, base).toString(), secret } };
-    // `<scheme>://<source_id>:<delivery_secret>@<host>[/<base>]?k=<Console's review public key>` (HITL H4).
+    // `<scheme>://<source_id>:<delivery_secret>@<host>[/<base>]?k=<Console's review public key>` (DESIGN 6.1).
     const url = new URL(base.toString());
     url.username = encodeURIComponent(source.id);
     url.password = encodeURIComponent(secret);

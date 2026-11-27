@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ConsoleError } from "../errors.js";
 
 /**
- * Console's config (DESIGN 3.3, FOUNDATIONS 7 with F1): flags > env `VIEWPORT_CONSOLE_*` > `home/console.yaml` >
+ * Console's config (DESIGN 3.3): flags > env `VIEWPORT_CONSOLE_*` > `home/console.yaml` >
  * defaults. `console.yaml` also provisions users and sources declaratively, for containers.
  */
 const Role = z.enum(["viewer", "controller", "admin"]);
@@ -121,7 +121,7 @@ export function readConfigFile(home: string): ConfigFile {
   };
 }
 
-/** Merge flags, env, file and defaults (FOUNDATIONS 7 precedence). */
+/** Merge flags, env, file and defaults (DESIGN 3.3 precedence). */
 export function resolveConfig(
   file: ConfigFile,
   env: Readonly<Record<string, string | undefined>>,

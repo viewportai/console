@@ -10,8 +10,7 @@ import { createConsole } from "../src/console.js";
 import { memoryVault } from "../src/store/identity.js";
 import { createTestConsole, TEST_CONSOLE_URL } from "../src/testing/index.js";
 
-/** Regression tests for the final adversarial review: B1, H1, M1. */
-describe("review: scope escalation (B1)", () => {
+describe("scope escalation", () => {
   it("a principal grants only scopes it holds", async () => {
     await using tc = await createTestConsole();
     const adminNoApprove = await tc.token("ops", ["read", "control", "admin"]);
@@ -43,7 +42,7 @@ describe("review: scope escalation (B1)", () => {
   });
 });
 
-describe("review: tenant-scoped administration (H1)", () => {
+describe("tenant-scoped administration", () => {
   it("a tenant-scoped admin cannot use Console-wide admin routes, including widening itself", async () => {
     await using tc = await createTestConsole();
     const scoped = await tc.as("acme-admin", "admin", { tenants: ["acme"] });
@@ -63,7 +62,7 @@ describe("review: tenant-scoped administration (H1)", () => {
   });
 });
 
-describe("review: the read scope (M1)", () => {
+describe("the read scope", () => {
   it("a token without read can only ask who it is, and cannot open a live socket", async () => {
     await using tc = await createTestConsole();
     const approveOnly = await tc.token("approver", ["approve"]);
@@ -86,7 +85,7 @@ describe("review: the read scope (M1)", () => {
   });
 });
 
-describe("review: a failed re-pair never destroys a working pairing (H2)", () => {
+describe("a failed re-pair never destroys a working pairing", () => {
   it("keeps the record and the live connection when a re-pair is rejected or ambiguous", async () => {
     await using tc = await createTestConsole();
     const daemon = await tc.pairDaemon(createTestSupervisor({ runners: [] }));
@@ -110,7 +109,7 @@ describe("review: a failed re-pair never destroys a working pairing (H2)", () =>
   });
 });
 
-describe("review: user removal, session lifetime, live re-checks (M2)", () => {
+describe("user removal, session lifetime, live re-checks", () => {
   it("removes users and their sessions, revokes sessions, and ends sessions after 30 days", async () => {
     await using tc = await createTestConsole();
     const admin = await tc.as("ada", "admin");

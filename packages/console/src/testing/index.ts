@@ -1,5 +1,5 @@
 /**
- * `@viewportai/console/testing`: test helpers (FOUNDATIONS 9, DESIGN 16). In-memory SQLite, a FakeClock, no ports:
+ * `@viewportai/console/testing`: test helpers (DESIGN 16). In-memory SQLite, a FakeClock, no ports:
  * daemons run in process over the real Supervisor, HITL gates are real Gates wired to Console in memory, and
  * clients are signed in through `app.fetch`.
  *
@@ -200,7 +200,7 @@ export async function createTestConsole(
       });
       const credentials = added.credentials!;
       const now = () => clock.now();
-      // The console channel (HITL H4, H5) by default; HITL's plain webhook channel with `protocol: "webhook"`.
+      // The console channel (DESIGN 6.1) by default; HITL's plain webhook channel with `protocol: "webhook"`.
       const channel =
         "console_url" in credentials
           ? consoleChannel({ url: credentials.console_url, fetch: outbound as never, now })

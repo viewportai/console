@@ -21,10 +21,13 @@ Console cannot fix that from inside the same account. What it does:
   isolation.
 - Console refuses a home inside the current directory or the OS temp directory. Agents can write to both.
 
-**Today every daemon reports `child_isolation: "none"`:** the daemon's sandbox is not implemented yet. Agents on
-that machine running as the same user can read the daemon's home and Console's key. When the daemon enforces
-child isolation, its sandbox keeps children out of `~/.viewport`, including Console's home. Until then, run
-agents you do not trust as a separate OS user or in a container, or run Console on another machine.
+**Child isolation.** The 0.32.0 daemon runs every agent process in an OS sandbox by default (`sandbox-exec` on
+macOS, bubblewrap on Linux) and reports `child_isolation: "home"`: its children cannot read `~/.viewport`,
+including Console's default home. A daemon that reports `"none"` (an older daemon, or isolation turned off) leaves
+agents running as the same user able to read Console's key; `doctor`, the Daemons screen and the first-run notice
+say so. For those, or for agents you do not trust at all, use a separate OS user or a container, or run Console on
+another machine. The sandbox denies Console's home at `~/.viewport/console`, or wherever the daemon's environment
+sets `VIEWPORT_CONSOLE_HOME`; a Console home anywhere else needs the daemon's `sandbox.denyRead`.
 
 ## Threats and mitigations
 

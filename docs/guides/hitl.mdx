@@ -28,7 +28,7 @@ default). The printed URL carries the source id, the delivery secret and Console
 - Reviews carry `by: console:<user>`. Every message has a checked `type`, and a replay is a duplicate.
 - Status flows both ways. Console asks the gate for each pending item's status every minute. When a review POST
   never arrived, the gate's `sweep()` pulls it from Console.
-- The gate's `redact` hook, and its default masking of secret keys, decide what Console shows. A masked item
+- The gate's `redact` hook, and HITL's default redaction, decide what Console shows. A masked item
   cannot be edited, because an edit replaces the whole args.
 
 ## Answer and verify
@@ -36,6 +36,22 @@ default). The printed URL carries the source id, the delivery secret and Console
 <include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#answer</include>
 
 <include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#verify</include>
+
+## From Python
+
+The Python gate uses the same channel (`viewport-hitl[sign]`, `hitl.console(...)`). Mount `gate.webhooks()`, an ASGI
+app, where `--reply-url` points. This example starts its own Console, registers the gate, and answers from the inbox
+over the HTTP API, which is what the web UI's Approve button sends:
+
+<include lang="python" meta='title="examples/python/gate-in-console/main.py"'>../../examples/python/gate-in-console/main.py#source</include>
+
+<include lang="python" meta='title="examples/python/gate-in-console/main.py"'>../../examples/python/gate-in-console/main.py#gate</include>
+
+<include lang="python" meta='title="examples/python/gate-in-console/main.py"'>../../examples/python/gate-in-console/main.py#answer</include>
+
+```bash
+uv run --project examples/python python examples/python/gate-in-console/main.py
+```
 
 ## Plain webhook channel
 

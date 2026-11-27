@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createTestConsole, TEST_CONSOLE_URL } from "../src/testing/index.js";
 
-/** Regression tests for the re-review (H-A, M-A, L-A to L-F). */
-describe("re-review H-A: roles never grant scopes the caller lacks", () => {
+describe("roles never grant scopes the caller lacks", () => {
   it("an approve-less admin token cannot make anyone a controller or admin (header proxy mode)", async () => {
     await using tc = await createTestConsole({
       auth: "header",
@@ -49,7 +48,7 @@ describe("re-review H-A: roles never grant scopes the caller lacks", () => {
   });
 });
 
-describe("re-review M-A: approval args in SessionInfo go through the redactor", () => {
+describe("approval args in SessionInfo go through the redactor", () => {
   it("never shows a viewer a secret that the matching events redact: sessions, inbox, trajectory", async () => {
     const { callTool, createTestSupervisor, exit, fakeRunner } = await import("@viewportai/daemon/testing");
     const { until } = await import("../src/testing/index.js");
@@ -88,7 +87,7 @@ describe("re-review M-A: approval args in SessionInfo go through the redactor", 
   });
 });
 
-describe("re-review L-A: an ambiguous re-pair is verified with the link's targets", () => {
+describe("an ambiguous re-pair is verified with the link's targets", () => {
   it("adopts the new pairing when the daemon answers there, and keeps the old record when it does not", async () => {
     const { createTestSupervisor } = await import("@viewportai/daemon/testing");
     await using tc = await createTestConsole();
@@ -118,8 +117,8 @@ describe("re-review L-A: an ambiguous re-pair is verified with the link's target
   });
 });
 
-describe("re-review L-B to L-E", () => {
-  it("L-B: a tenant-scoped admin sees no source config", async () => {
+describe("source config, request ids, sign-in limits and proxy users", () => {
+  it("a tenant-scoped admin sees no source config", async () => {
     await using tc = await createTestConsole();
     const ada = await tc.token("ada", ["read", "control", "approve", "admin"]);
     await ada.sources.add({ kind: "hitl", name: "refunds", reply_url: "http://gate.test/hitl/console" });
@@ -129,7 +128,7 @@ describe("re-review L-B to L-E", () => {
     expect((await ada.sources.list("hitl"))[0]!.config).not.toEqual({});
   });
 
-  it("L-C: any failure after sending leaves the request id unknown, never free for a blind retry", async () => {
+  it("any failure after sending leaves the request id unknown, never free for a blind retry", async () => {
     const { createTestSupervisor, exit, fakeRunner, waitForInput } = await import("@viewportai/daemon/testing");
     const { until } = await import("../src/testing/index.js");
     const { ConsoleError } = await import("../src/errors.js");
@@ -168,7 +167,7 @@ describe("re-review L-B to L-E", () => {
     expect(runner.runs[0]!.inputs).toEqual(["once", "two"]);
   });
 
-  it("L-D: failures from one peer never lock out a valid sign-in link", async () => {
+  it("failures from one peer never lock out a valid sign-in link", async () => {
     await using tc = await createTestConsole({ publicUrl: undefined, port: 7071 });
     const origin = { origin: "http://127.0.0.1:7071", host: "127.0.0.1:7071", "content-type": "application/json" };
     const login = (token: string) =>
@@ -186,7 +185,7 @@ describe("re-review L-B to L-E", () => {
     expect((await login(new URL(link).hash.slice("#t=".length))).status).toBe(201);
   });
 
-  it("L-E: a live proxy user removed from the users list falls back to the default role, not what it had", async () => {
+  it("a live proxy user removed from the users list falls back to the default role, not what it had", async () => {
     await using tc = await createTestConsole({
       auth: "header",
       proxySecret: "s".repeat(32),

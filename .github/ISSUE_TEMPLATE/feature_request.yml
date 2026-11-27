@@ -1,0 +1,19 @@
+name: Feature request
+description: Propose an addition or a change to Console
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do with your agents and why it is hard today.
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The API, CLI command or screen you have in mind, if any. Note anything it changes in the security model.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

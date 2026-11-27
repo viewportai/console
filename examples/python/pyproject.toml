@@ -1,0 +1,24 @@
+# Console's Python examples: a Python app that feeds Console. Until the first release they resolve the sibling
+# checkouts from source (the same layout as the TS side and CI: ../core, ../hitl next to this repo).
+[project]
+name = "console-examples"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = ["viewport-hitl[sign]>=0.1.0", "uvicorn>=0.54"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+viewport-hitl = { path = "../../../hitl/python", editable = true }
+viewport-core = { path = "../../../core/python", editable = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "ANN", "S", "ASYNC"]
+# Examples assert their own outcome, print it, start Console as a subprocess, talk to it over loopback HTTP, and
+# poll it (a remote process) for state.
+ignore = ["S101", "S603", "S607", "S310", "T201", "ASYNC110"]

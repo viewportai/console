@@ -1,77 +1,251 @@
 # Viewport Console
 
-A local, self-hostable control plane for agents you run yourself. Pair your daemons, watch their sessions live,
-and answer every pending approval from one inbox, for daemon tool calls and Viewport HITL gates alike. Each answer
-gets a receipt. Browse eval runs and receipt chains too. No account, no hosted service, no telemetry.
+[![ci](https://github.com/viewportai/console/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viewportai/console/actions/workflows/ci.yml)
 
-Status: **In development**. Nothing is published to npm or a container registry yet: run it from source.
-[DESIGN.md](./DESIGN.md) is the design; the docs live in [docs/](./docs/index.mdx).
+A self-hosted control plane for the agents you run on your own machines and servers. One inbox for every approval
+they ask for, plus live sessions, eval runs and receipts you can verify.
 
-## Run it from source
+![The Console inbox: approvals from two daemons and a HITL gate, one selected with its args, digest and session context](docs/assets/inbox.webp)
 
-Console builds against its sibling packages from source. Node 22.13 or
-newer (`.nvmrc` names the version we use), pnpm through corepack. Check out these side by side, the same layout CI
-uses:
+## What it does
 
-| Path | Repository | Ref |
+An agent asks before it acts; the ask lands in Console's inbox; a person (or a scoped token) answers; the agent
+continues and the answer is written to a hash-chained receipt log. The asking side can be a Viewport Daemon session
+(TypeScript client below) or any Python or TypeScript app gated with Viewport HITL.
+
+**TypeScript:** approve a daemon agent's tool call through Console's typed client. Excerpt from
+[examples/ts/answer-daemon-approval/main.ts](examples/ts/answer-daemon-approval/main.ts): before it, the example
+pairs a real daemon running a scripted agent (`paired`), starts Console on a free port (`listening`) and creates a
+token with the `approve` scope.
+
+<!-- region: examples/ts/answer-daemon-approval/main.ts#answer -->
+```ts
+const vc = await connect({ url: listening.url, token });
+const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: process.cwd() });
+for await (const item of vc.inbox.watch()) {
+  console.log(`${item.source.name} asks: ${item.action.tool_name}`, JSON.stringify(item.action.args));
+  const result = await item.approve({ reason: "Release checklist done" });
+  console.log("Answer:", result.outcome, result.item.status, "by", result.item.decision?.by);
+  break;
+}
+```
+
+<!-- output: examples/ts/answer-daemon-approval/main.ts -->
+```text
+build-box asks: Bash {"command":"npm publish --access public"}
+Answer: decided approved by peer:vpp_3trcypedgof7dlr7mwntwajhxv
+Session exited | receipts: operator_action, approval_response, approval_decided
+Verified 3 entries, head sha256:0640ef22dee6ac88bd609d768764c47dad3b4f601e8c12b6896a943a2f7fd9d5
+```
+
+The daemon records which peer answered (Console's `peer:vpp_...`); Console's own receipt records the person or token
+behind it (here `console:token:release-bot`).
+
+**Python:** a refund over $50 waits for a person in Console, then runs. Excerpt from
+[examples/python/gate-in-console/main.py](examples/python/gate-in-console/main.py): before it, the example starts
+Console and registers the gate, which gives `console_url` (`VIEWPORT_HITL_CONSOLE_URL` in a real app);
+`approve_in_console` signs in with a sign-in link and approves from the inbox over Console's HTTP API, which is what
+the web UI's Approve button sends.
+
+<!-- region: examples/python/gate-in-console/main.py#gate,run -->
+```python
+gate = hitl.Gate(HERE / "policies" / "refunds.yaml", channels=[hitl.console(url=console_url)])
+
+@gate
+async def issue_refund(order_id: str, amount: float) -> str:
+    return f"Refunded ${amount:g} on {order_id}"
+
+# Console's signed answers arrive at gate.webhooks(), an ASGI app: mount it in your app under /hitl.
+app = gate.webhooks(base_path="/hitl")
+webhooks = uvicorn.Server(uvicorn.Config(app, port=gate_port, log_level="warning"))
+
+print(await issue_refund("A-1001", 20))  # the policy allows it: runs now
+large = asyncio.create_task(issue_refund("A-1002", 900))  # waits for a person in Console
+await approve_in_console(base)
+print(await asyncio.wait_for(large, timeout=15))  # Console's signed review arrived: it runs
+```
+
+<!-- output: examples/python/gate-in-console/main.py -->
+```text
+Refunded $20 on A-1001
+issue_refund {'amount': 900, 'order_id': 'A-1002'} Refunds over $50 need ops
+Console receipts verified: True 3
+Refunded $900 on A-1002
+gate-in-console: ok
+```
+
+Both outputs come from real runs, and `make examples` checks them against the examples on every run. Console itself is TypeScript (a Node server, a CLI and a React web
+UI); Python apps reach it through Viewport HITL's console channel or by writing Viewport Evals results it reads.
+
+## Install
+
+Not yet on npm or PyPI; the first release is planned for December 2026. Until then, install from source.
+
+Console needs Node 22.13 or later for `node:sqlite`; on an older Node the CLI stops with exactly that message.
+It builds against its sibling packages from source. **The sibling repos (core, hitl, evals, daemon-ci) are
+private until the first release, when they become public alongside Console, so building from source currently
+needs read access to them.** You need Node 22.13 or newer (`.nvmrc` names the version
+we use), pnpm through corepack, and [uv](https://docs.astral.sh/uv/) for the Python example. Check out these side
+by side, each at the commit Console is tested with (the same pins as CI):
+
+| Path | Repository | Commit |
 |---|---|---|
-| `console/` | viewportai/console | main |
-| `core/` | viewportai/core | default branch |
-| `hitl/` | viewportai/hitl | default branch |
-| `_work/m5/daemon/` | viewportai/daemon-ci | `main` (mirror of the daemon's `m5/refactor`) |
-| `evals/` | viewportai/evals | `main` (the web UI links `evals/viewer`) |
+| `console/` | viewportai/console | this checkout |
+| `core/` | viewportai/core | `821f9ab2aaed` |
+| `hitl/` | viewportai/hitl | `a5bad6c1da60` |
+| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `1bd217665ef0` |
+| `evals/` | viewportai/evals | `c665a9772e44` (the web UI links `evals/viewer`) |
 
-Build each sibling first (`.github/workflows/ci.yml` has the exact commands: `pnpm run build` in `core/ts` and
-`hitl/ts`, `pnpm exec tsup` in the daemon, `pnpm --dir viewer run build` in `evals`). Then:
+To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
+lines in `.github/workflows/ci.yml` together.
 
-```bash
-cd console
-make setup && make build
-node packages/console/dist/cli/bin.js
-#  Viewport Console  http://127.0.0.1:7071
-#  Paired this machine's daemon  build-box  vpd_k3x9 qm2a 7fpd hw4c n8ee tb5r zq  controller
-#  Sign in: http://127.0.0.1:7071/login#t=...
-```
-
-It pairs the [Viewport Daemon](https://docs.getviewport.com/daemon) running as the same OS user, if there is one.
-It also registers `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist. `--no-pair` and
-`--no-sources` turn those off. Then:
+Clone them into one folder, then build each sibling first (`.github/workflows/ci.yml` runs the same commands):
 
 ```bash
-viewport-daemon start claude-code "fix the failing test"
-#  Live in Sessions. When the agent asks to run a tool, it lands in the Inbox.
+mkdir viewport && cd viewport
+git clone git@github.com:viewportai/console.git
+git clone git@github.com:viewportai/core.git && git -C core checkout 821f9ab2aaed
+git clone git@github.com:viewportai/hitl.git && git -C hitl checkout a5bad6c1da60
+git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 1bd217665ef0
+git clone git@github.com:viewportai/evals.git && git -C evals checkout c665a9772e44
+
+(cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
+(cd hitl && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
+(cd _work/m5/daemon && corepack pnpm install --frozen-lockfile && make build)
+(cd evals && corepack pnpm install --frozen-lockfile && corepack pnpm --dir viewer run build)
+cd console && make setup && make build
 ```
 
-Once published this will be `npx @viewportai/console`.
+pnpm prints "Ignored build scripts" and "Failed to create bin" warnings during these installs; they are expected and
+harmless.
 
-## Embed it, script it
+Once published, this will be `npx @viewportai/console` for the server and `npm install @viewportai/console` for the
+library and client.
 
-`createConsole()` is what the CLI runs; `connect()` from `@viewportai/console/client` is the typed client. Seven
-end-to-end examples in [examples/ts](./examples/ts) show both, with no API keys. `make examples` runs them (to run
-one by hand after `make build`: `node examples/ts/<name>/main.ts` on Node 22.18 or newer, or
-`node --experimental-strip-types examples/ts/<name>/main.ts` on 22.13 to 22.17):
+## Getting started in 5 minutes
 
-| Example | Shows |
+From `console/` after the build above. No API keys anywhere. Until they are published, run the CLIs through
+aliases (the daemon is the 0.32.0 checkout from Install; npm's `viewport-daemon` 0.31.0 is an earlier daemon with a
+different CLI):
+
+```bash
+alias viewport-console="node $PWD/packages/console/dist/cli/bin.js"
+alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
+```
+
+1. Look at the UI. The examples in steps 2 and 3 are self-contained (each starts its own Console), so this step is
+   only for seeing Console in a browser. `--home` keeps everything in a throwaway directory instead of
+   `~/.viewport/console` (`VIEWPORT_CONSOLE_HOME` works too), and `--no-pair` leaves any daemon you already run
+   alone, so an existing setup is never touched:
+
+   ```bash
+   viewport-console serve --home ~/vpc-try --no-pair
+   #  Viewport Console  http://127.0.0.1:7071
+   #  Sign in: http://127.0.0.1:7071/login#t=...
+   ```
+
+   Open the sign-in link (single use, 10 minutes; `viewport-console --home ~/vpc-try open` prints a new one). Node
+   also prints an `ExperimentalWarning` for `node:sqlite`; it is harmless. Console also registers
+   `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist (`--no-sources` turns that off). Stop
+   it with Ctrl-C and delete `~/vpc-try` when you are done.
+
+2. TypeScript: run the approval round trip above, against a real daemon running a scripted agent.
+
+   ```bash
+   node examples/ts/answer-daemon-approval/main.ts        # Node 22.18+
+   node --experimental-strip-types examples/ts/answer-daemon-approval/main.ts   # Node 22.13 to 22.17
+   ```
+
+3. Python: run the gated refund above. It starts its own Console on a free port, registers the gate as a HITL
+   source, and answers from the inbox.
+
+   ```bash
+   uv run --project examples/python python examples/python/gate-in-console/main.py
+   ```
+
+4. A real daemon and your own agents. Start the daemon first (a throwaway home again), then Console in the same
+   shell so it finds and pairs the daemon; a session started on the daemon appears live in Sessions:
+
+   ```bash
+   export VIEWPORT_HOME=~/vpd-try
+   viewport-daemon up
+   viewport-console serve --home ~/vpc-try          # prints "Paired this machine's daemon ..."
+   # in a second shell, with the aliases and VIEWPORT_HOME set again:
+   viewport-daemon start command --cwd "$PWD" -- npm --version
+   viewport-daemon start claude-code "fix the failing test"   # needs Claude Code installed and signed in
+   ```
+
+   Every tool call an agent asks about lands in the Inbox. Clean up with `viewport-console --home ~/vpc-try down`,
+   `viewport-daemon down` and `rm -rf ~/vpc-try ~/vpd-try`. For a Python or TypeScript app, add a HITL source in
+   Settings (or `viewport-console sources add hitl --name refunds --reply-url <your app>/hitl/console`) and set the
+   `VIEWPORT_HITL_CONSOLE_URL` it prints once. The [docs quickstart](docs/quickstart.mdx) walks through this step
+   by step.
+
+`make examples` runs every example, TypeScript and Python.
+
+## Use cases
+
+- **Approve a risky tool call from anywhere.** A coding agent wants to run `npm publish`; you approve it from the
+  inbox or a scoped token, and the session continues.
+  [examples/ts/answer-daemon-approval](examples/ts/answer-daemon-approval/main.ts)
+- **Put a person in front of a Python side effect.** A refund over $50 waits in Console; the answer reaches the gate
+  signed with a key the app never holds. [examples/python/gate-in-console](examples/python/gate-in-console/main.py),
+  and the TypeScript twin [examples/ts/answer-hitl-approval](examples/ts/answer-hitl-approval/main.ts)
+- **Pair a remote machine safely.** Compare the daemon's fingerprint in groups of four, then pair over a relay that
+  can neither read nor forge messages. [examples/ts/pair-through-relay](examples/ts/pair-through-relay/main.ts)
+- **Find out why an eval case failed.** Read a failing case's invariants and world diff from an Evals results
+  directory. [examples/ts/browse-eval-run](examples/ts/browse-eval-run/main.ts)
+- **Prove the history was not edited.** One changed byte in a receipt log is found at the entry it broke.
+  [examples/ts/verify-receipts](examples/ts/verify-receipts/main.ts)
+
+![Pairing confirmation: the daemon's fingerprint is compared in groups of four before Pair is enabled](docs/assets/pair-confirmation.webp)
+
+## How it fits with Viewport
+
+Console is where a person meets the other packages: it pairs daemons and answers their approvals, receives HITL
+gates' requests and sends back signed reviews, serves Evals results and core's stored runs, and verifies every
+receipt chain it shows. Each package also works without it.
+
+| Package | What it is | With Console |
+|---|---|---|
+| core | The small shared runtime under the other packages, in Python and TypeScript | Runs stored with core's JSONL trajectory store are browsed, episodes stitched (tested) |
+| evals | Tests for agents that act, plus a results viewer | Results directories are served read-only and the viewer is embedded (tested) |
+| hitl | Human approval and policy gates in front of an agent's side effects | The console channel (TS and Python): requests in, Ed25519-signed reviews out (tested) |
+| context | Progressive skill loading and per-skill tool binding | No integration |
+| daemon | Supervises agent sessions on a machine and exposes them over an encrypted channel | Pairing, live sessions, control, approvals over Direct and the local socket (tested) |
+| relay | Forwards a daemon's encrypted channel when there is no direct route | Pairing and sessions through a relay (tested with the daemon's test relay) |
+| console | This repo | |
+
+## Docs
+
+- [docs/](docs/index.mdx) in this repo: quickstart, concepts, guides, and the CLI, HTTP API and config reference.
+  They go live at [docs.getviewport.com](https://docs.getviewport.com) with the first release.
+- [DESIGN.md](DESIGN.md): how Console works and why.
+- Security model: [docs/concepts/security.mdx](docs/concepts/security.mdx). Console's boundary is the OS account it
+  runs as; read it before exposing Console beyond loopback. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Background
+
+I started Viewport in early 2026. These packages are the v0.1 rebuild: small, composable pieces for agents that act,
+shaped by what I learned leading an agent platform in production.
+
+## Status
+
+v0.1, unreleased.
+
+| Area | Status |
 |---|---|
-| `pair-local-daemon` | Pairing this machine's daemon, a session streamed through the live API |
-| `pair-through-relay` | Fingerprints in groups of 4, a pairing link redeemed over a relay |
-| `answer-daemon-approval` | An agent's tool call approved through `connect()`, the receipt chain verified |
-| `answer-hitl-approval` | A HITL gate routed to Console with one environment variable, both chains verified |
-| `browse-eval-run` | A failing case's invariants and world diff read from an Evals results directory |
-| `browse-durable-run` | A run of two episodes in two processes, read back stitched |
-| `verify-receipts` | One tampered byte found at the right entry |
-
-## Security
-
-Console's security boundary is the OS account it runs as. Until the daemon enforces child isolation, agents running
-as the same user can read Console's key. Read [docs/concepts/security.mdx](./docs/concepts/security.mdx) before
-exposing Console beyond loopback, and [SECURITY.md](./SECURITY.md) to report a vulnerability.
-
-## Develop
-
-```bash
-make check   # lint, types, tests with coverage, build (publint, attw), examples, docs
-```
+| Server, CLI, HTTP API, live WebSocket, typed client | Built |
+| Web UI (inbox, sessions, runs, evals, receipts, daemons, settings) | Built |
+| Pairing: links over Direct and Relay, the local daemon, fingerprint confirmation | Built |
+| Inbox for daemon and HITL approvals, durable outbox, receipts on per-tenant chains | Built |
+| Sources: Evals results, receipt files and HITL stores, JSONL trajectory stores | Built |
+| Local sign-in, named scoped tokens, roles and tenant scopes | Built |
+| Proxy sign-in (Tailscale, Cloudflare Access, header with a shared secret) | In review: tested against local fakes, not yet against live proxies |
+| Container image | Planned |
+| Postgres trajectory reader | Planned |
+| `viewport-console identity rotate` | Planned (rotation is manual in v0.1) |
+| Passkeys | Planned |
 
 ## License
 

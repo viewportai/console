@@ -40,7 +40,7 @@ const REJECTION_MESSAGES: Record<string, string> = {
     "The gate refused the answer as too large (its body limit is 1,000,000 bytes); shorten the reason or the edited args.",
 };
 
-/** How often pending console-channel items pull their status from the gate (H7). */
+/** How often pending console-channel items pull their status from the gate (DESIGN 6.1). */
 export const SWEEP_MS = 60_000;
 /** Per-daemon cap on pending inbox items (DESIGN 3.3). */
 export const MAX_PENDING_PER_DAEMON = 200;
@@ -79,7 +79,7 @@ export interface HitlApprovalRequest {
   to: string | null;
   edits: boolean;
   answers: readonly string[];
-  /** H6: true when the gate's redact hook changed the args. Absent until H6 lands. */
+  /** true when the gate's redact hook changed the args (DESIGN 6.2). */
   redacted?: boolean;
   call_id?: string;
 }
@@ -137,7 +137,7 @@ export interface InboxOptions {
   clock: Clock;
   ids: IdGenerator;
   fetch?: typeof fetch;
-  /** Console's Ed25519 review key (HITL H5). */
+  /** Console's Ed25519 review key (DESIGN 6.1). */
   reviewKey: () => Promise<ReviewKey>;
   random?: () => number;
   logger?: { warn(message: string, fields?: Record<string, unknown>): void };
@@ -241,7 +241,7 @@ export class Inbox {
 
   /**
    * Grouped by source, sorted by `expires_at` within a group (DESIGN 6.4). The tenant scope and the `tenant` filter
-   * run inside the query, before the limit, so a page is always full of visible items (review M6). `after` is the
+   * run inside the query, before the limit, so a page is always full of visible items. `after` is the
    * `key` of the last item of the previous page.
    */
   list(
@@ -348,7 +348,7 @@ export class Inbox {
     const requested = new Map<string, PendingApprovalInfo>();
     const resolved = new Set<string>();
     let after = 0;
-    // Bounded: at most 20 pages of 5,000 events per reconcile (review M3).
+    // Bounded: at most 20 pages of 5,000 events per reconcile.
     for (let page = 0; page < 20; page++) {
       const result = await this.o.hub
         .request(daemonId, { type: "session.events", session_id: session.id, after_seq: after, limit: 5000 })
@@ -357,7 +357,7 @@ export class Inbox {
       for (const record of result.events) {
         const e = record.event;
         if (e.type === "approval_requested") {
-          // Through the redactor as an action (second re-review M3b, M3c): `redacted` from a before and after
+          // Through the redactor as an action (DESIGN 6.1): `redacted` from a before and after
           // comparison, and a dropped event keeps its approval with empty args instead of losing it.
           const { action, reason, changed } = this.o.cache.redactAction(daemonId, session.id, e);
           requested.set(e.approval_id, {
@@ -400,14 +400,14 @@ export class Inbox {
       approval_id: pending.approval_id,
       action: { ...pending.action },
       digest: pending.action_digest,
-      // Args arrive already through the redactor (re-review M-A); the digest is the daemon's over the real action.
+      // Args arrive already through the redactor; the digest is the daemon's over the real action.
       redacted: (pending as { redacted?: boolean }).redacted === true,
       ...(pending.reason ? { reason: { text: pending.reason, from: "agent" as const } } : {}),
       tenant: session.tenant ?? null,
       session: { daemon_id: daemonId, session_id: session.id, ...(session.name ? { name: session.name } : {}) },
       requested_at: pending.requested_at,
       expires_at: pending.expires_at,
-      // Edits replace the whole args: never offered over redacted ones (as HITL H6).
+      // Edits replace the whole args: never offered over redacted ones (DESIGN 6.2).
       can_edit: runner?.capabilities.updated_input === true && (pending as { redacted?: boolean }).redacted !== true,
       status: "pending",
       answerable: !truncated,
@@ -426,7 +426,7 @@ export class Inbox {
     const daemonId = item.source.id;
     try {
       const full = await this.o.hub.approvalAction(daemonId, item.approval_id, item.digest);
-      // Verified against the digest first, then redacted like everything else the daemon sends (re-review M-A).
+      // Verified against the digest first, then redacted like everything else the daemon sends.
       const { action, changed } = this.o.cache.redactAction(daemonId, item.session?.session_id ?? "", {
         approval_id: item.approval_id,
         action: full,
@@ -542,7 +542,7 @@ export class Inbox {
       ...(request.requester ? { actor: request.requester } : {}),
       risk: request.risk,
       expires_at: request.expires_at,
-      // H6: the gate says whether its redact hook changed the args. Edits replace the whole args, so they are offered
+      // The gate says whether its redact hook changed the args. Edits replace the whole args, so they are offered
       // only when the gate says explicitly that nothing was redacted (an older gate that omits it gets none).
       can_edit: request.edits && request.redacted === false,
       ...(request.answers.length > 0 && request.answers.length < 2
@@ -581,17 +581,17 @@ export class Inbox {
     }
   }
 
-  /** The status a gate pulls (H7 stand-in for the plain webhook path). */
+  /** The status a gate pulls (the plain webhook path's stand-in, DESIGN 6.1). */
   hitlStatus(sourceId: string, approvalId: string): InboxItem[] {
     return this.o.db
       .all<{ item: string }>("SELECT item FROM inbox WHERE source_id = ? AND approval_id = ?", sourceId, approvalId)
       .map((r) => parseJson<Stored>(r.item).item);
   }
 
-  // ---- status pull (HITL H7) -------------------------------------------------------------------------------
+  // ---- status pull (DESIGN 6.1) -------------------------------------------------------------------------------
 
   /**
-   * Read an approval's status from the gate (console channel, H7): an Ed25519-signed GET to
+   * Read an approval's status from the gate (console channel, DESIGN 6.1): an Ed25519-signed GET to
    * `<reply_url>/approvals/<id>`, whose answer must be HMAC-signed with the delivery secret. Applies the status and
    * quorum progress to every item of that approval. Returns whether the gate answered.
    */
@@ -670,7 +670,7 @@ export class Inbox {
 
   /**
    * The answers Console holds for an approval, as HITL's status `reviews` (the gate pulls them when a review POST
-   * never arrived, H7). Each keeps its outbox id, so the gate dedupes it against the POST it may also get.
+   * never arrived, DESIGN 6.1). Each keeps its outbox id, so the gate dedupes it against the POST it may also get.
    */
   heldReviews(sourceId: string, approvalId: string): Record<string, unknown>[] {
     const keys = this.o.db
@@ -819,7 +819,7 @@ export class Inbox {
   }
 
   /**
-   * The review a gate receives. On the console channel (HITL H5) it is `{ type: "approval.review", data }` and its
+   * The review a gate receives. On the console channel (DESIGN 6.1) it is `{ type: "approval.review", data }` and its
    * `by` is the Console principal (the channel forces the `console:` namespace); on the plain webhook channel the
    * data alone.
    */
@@ -1034,7 +1034,7 @@ export class Inbox {
       return this.#undelivered(row, { code: "console.source_unreachable", message: "The source has no reply URL." });
     // Same body bytes and the same message id on every attempt: the gate dedupes by `webhook-id`. The signature is
     // made fresh per attempt because it covers the timestamp, which must sit inside the 5 minute window.
-    // On the console channel Console signs with its Ed25519 review key, which the gate cannot forge (H5).
+    // On the console channel Console signs with its Ed25519 review key, which the gate cannot forge (DESIGN 6.1).
     const nowS = Math.floor(this.o.clock.now() / 1000);
     const headers =
       source.protocol === "console"
@@ -1157,7 +1157,7 @@ export class Inbox {
     return this.o.db.run("DELETE FROM inbox WHERE resolved_at IS NOT NULL AND resolved_at < ?", beforeIso).changes;
   }
 
-  /** Pull HITL status every minute (H7): a missed `approval.decided` never leaves an item wrong for long. */
+  /** Pull HITL status every minute (DESIGN 6.1): a missed `approval.decided` never leaves an item wrong for long. */
   #armSweep(): void {
     if (this.#closed) return;
     this.#sweep = this.o.clock.setTimeout(() => {

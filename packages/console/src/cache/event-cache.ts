@@ -12,7 +12,7 @@ import { Presence, type PresenceState, type SeqRange } from "./presence.js";
 import { redactSecrets } from "./redact.js";
 
 /**
- * A hook that runs on every event before Console caches or forwards it (FOUNDATIONS 8.3, DESIGN 3.3). Return the
+ * A hook that runs on every event before Console caches or forwards it (DESIGN 3.3). Return the
  * event (changed or not); returning `null` keeps the seq as held but stores and forwards nothing.
  */
 export type Redactor = (
@@ -175,7 +175,7 @@ export class EventCache {
 
   /**
    * The redactor every daemon event passes before Console caches, forwards or returns it, on every path: cached,
-   * live, and read through from the daemon (review H3). `null`: the hook dropped it.
+   * live, and read through from the daemon. `null`: the hook dropped it.
    */
   redact(daemonId: string, record: EventRecord): EventRecord | null {
     const event = this.#redact(daemonId, record);
@@ -183,7 +183,7 @@ export class EventCache {
   }
 
   /**
-   * An approval's action through the same redactor as its `approval_requested` event (re-review M-A), so a value
+   * An approval's action through the same redactor as its `approval_requested` event, so a value
    * redacted in the event is redacted in `SessionInfo`, the inbox item and the trajectory too. The digest stays the
    * daemon's, over the real action: binding is unchanged. `changed` says the args differ from what the daemon sent.
    */
@@ -205,7 +205,7 @@ export class EventCache {
         ...(pending.reason !== undefined ? { reason: pending.reason } : {}),
       },
     } as EventRecord);
-    // A hook that drops the event drops the args and reason too, never the approval (second re-review M3c): it
+    // A hook that drops the event drops the args and reason too, never the approval: it
     // stays answerable, at least to deny. One that changes the event's type keeps the built-in redaction.
     const kept =
       event === null

@@ -2,8 +2,7 @@ import { createTestSupervisor, exit, fakeRunner, waitForInput } from "@viewporta
 import { describe, expect, it } from "vitest";
 import { createTestConsole, until } from "../src/testing/index.js";
 
-/** Regression tests for the final adversarial review: M4 (input dedupe, DESIGN 3.7). */
-describe("review: input is sent once per request id (M4)", () => {
+describe("input is sent once per request id", () => {
   it("dedupes a repeat, refuses a retry whose outcome is unknown, and allows a retry after a daemon error", async () => {
     await using tc = await createTestConsole();
     const runner = fakeRunner("chat", [waitForInput(), waitForInput(), waitForInput(), waitForInput(), exit(0)]);

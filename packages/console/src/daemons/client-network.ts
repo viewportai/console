@@ -234,8 +234,8 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
   const dialer =
     (daemonId: string, identity: ConsoleIdentity, prefer?: "direct" | "relay", override?: PairedDaemon) =>
     async (onState: (s: ClientState) => void, signal?: AbortSignal) => {
-      // Every dial checks its targets against the SSRF guard, stored records and probes alike (second re-review
-      // M4): a forbidden target is dropped, and with none left the dial fails as forbidden.
+      // Every dial checks its targets against the SSRF guard, stored records and probes alike (DESIGN 4.2): a
+      // forbidden target is dropped, and with none left the dial fails as forbidden.
       const record = override ?? (await options.store.get(daemonId));
       const allowed = record ? await dialableRecord(record, options.lookup) : undefined;
       return clientConnect(allowed ?? daemonId, {

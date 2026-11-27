@@ -33,6 +33,8 @@ const GATE_PORT = Number(process.env.GATE_PORT ?? PORT + 2);
 const webRoot = path.resolve(consoleDir, "dist/web");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vc-web-e2e-"));
 const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true });
+// Exactly this run's temp dir goes, however the process ends.
+process.on("exit", cleanup);
 
 // ---- payloads ------------------------------------------------------------------------------------------------
 const XSS = [
@@ -159,7 +161,12 @@ const writer = {
     ]).start({ ...spec, prompt: undefined }, io),
 };
 const laptop = await pairDaemon("laptop", [runners.write(), writer], { isolation: "home" });
-const start = (d, runner, opts = {}) => d.supervisor.start(runner, { cwd: "/home/dev/src/api", ...opts });
+// A real project directory for the sessions' cwd: the daemon's child sandbox refuses system locations. It lives in
+// this run's temp dir and goes away with it.
+const projectDir = path.join(tmp, "api");
+fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
+fs.writeFileSync(path.join(projectDir, "package.json"), '{ "name": "api", "private": true }\n');
+const start = (d, runner, opts = {}) => d.supervisor.start(runner, { cwd: projectDir, ...opts });
 
 // Sessions the control server starts for tests. A daemon runs at most 16 sessions at once, and test sessions wait
 // (for input or an approval), so the oldest ones are stopped once a daemon holds more than 8: repeated runs never

@@ -110,7 +110,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
 
   // ---- local sign-in (DESIGN 3.5): needs Console's Origin, no bearer ------------------------------------------
   /**
-   * Failed sign-in attempts per peer address per minute (review LOW, re-review L-D). A valid link always signs in,
+   * Failed sign-in attempts per peer address per minute. A valid link always signs in,
    * so a local process cannot lock the owner out by failing on purpose. Past the limit, failures answer 429 instead
    * of 401: guessing a 256-bit, single-use, 10-minute token is not feasible, so the limit's job is to make a
    * guessing peer visible and slow to learn anything, not to protect entropy.
@@ -342,7 +342,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       const session = sessionFor(c);
       const events: SessionEvent[] = [];
       let after = 0;
-      // Bounded: one request pulls at most MAX_TRAJECTORY_PAGES pages from the daemon (review M3).
+      // Bounded: one request pulls at most MAX_TRAJECTORY_PAGES pages from the daemon.
       for (let i = 0; i < MAX_TRAJECTORY_PAGES; i++) {
         const page = await readEvents(session.daemon_id, session.id, after, 5000);
         events.push(...page.events.map((e) => ({ ...e.event, seq: e.seq, at: e.at }) as SessionEvent));
@@ -360,7 +360,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       throw new ConsoleError("console.invalid_request", "request_id is at most 128 characters.");
     s.db.run("DELETE FROM request_ids WHERE at < ?", s.clock.now() - REQUEST_ID_TTL_MS);
     // Record the request as pending before anything is sent: the insert is atomic, so two concurrent retries
-    // cannot both send (review M4, DESIGN 3.7).
+    // cannot both send (DESIGN 3.7).
     const claimed =
       s.db.run(
         "INSERT OR IGNORE INTO request_ids (principal, request_id, result, at) VALUES (?, ?, ?, ?)",
@@ -402,7 +402,6 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       // (offline, timeout) the outcome is unknown and a retry must not resend blindly.
       // Only a definite "nothing happened" frees the id for a retry: the daemon's own error answer, or the
       // pre-send offline check. Anything else after sending (a lost channel, an internal error) is unknown
-      // (re-review L-C).
       const nothingHappened =
         isConsoleError(error, "console.invalid_request") ||
         isConsoleError(error, "console.daemon_error") ||
@@ -563,7 +562,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const kind = c.req.query("kind") as SourceKind | undefined;
     const list = s.sources.list(kind);
     const p = who(c);
-    // Paths and DSNs are operator details: only unscoped admins see a source's config (re-review L-B).
+    // Paths and DSNs are operator details: only unscoped admins see a source's config.
     const operator = p.scopes.has("admin") && p.tenants === null;
     const view = list.map((src) => (operator ? src : { ...src, config: {} }));
     return c.json({
@@ -725,7 +724,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       throw new ConsoleError("console.invalid_request", `role is one of ${ROLES.join(", ")}.`);
     const id = c.req.param("id");
     if (id === LOCAL_USER) throw new ConsoleError("console.forbidden", "The local user is always admin.");
-    // A role is a bundle of scopes: nobody grants one they do not hold (re-review H-A), as with tokens.
+    // A role is a bundle of scopes: nobody grants one they do not hold, as with tokens.
     const beyond = roleScopes(input.role).filter((scope) => !p.scopes.has(scope));
     if (beyond.length > 0)
       throw new ConsoleError("console.forbidden", `You cannot grant scopes you do not hold: ${beyond.join(", ")}.`, {
@@ -740,7 +739,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const p = admin(c);
     const id = c.req.param("id");
     if (id === LOCAL_USER) throw new ConsoleError("console.forbidden", "The local user cannot be removed.");
-    // Removing a proxy user hands them `default_role`: that is a grant too (second re-review L1).
+    // Removing a proxy user hands them `default_role`: that is a grant too.
     const fallback = s.auth.fallbackRole;
     const beyond = fallback ? roleScopes(fallback).filter((scope) => !p.scopes.has(scope)) : [];
     if (beyond.length > 0)
@@ -754,7 +753,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     return c.json({});
   });
 
-  /** End every session, or one user's (review M2). Live sockets of those sessions close within seconds. */
+  /** End every session, or one user's. Live sockets of those sessions close within seconds. */
   app.post("/api/v1/auth/revoke-sessions", async (c) => {
     const p = admin(c);
     const input = await body<{ user_id?: string }>(c);

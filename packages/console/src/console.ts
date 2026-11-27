@@ -104,7 +104,7 @@ export interface ConsoleServices {
   chain: ConsoleChain;
   sources: SourceRegistry;
   receipts: ReceiptSources;
-  /** HITL stores opened read-only (H2). */
+  /** HITL stores opened read-only (DESIGN 6.1). */
   stores: HitlStores;
   inbox: Inbox;
   hooks: HitlHooks;
@@ -197,7 +197,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     const identityVault =
       options.identityVault ?? (home ? ((await keychainVault(home)) ?? fileVault(home, box)) : memoryVault());
     const identity = await loadOrCreateIdentity(identityVault);
-    // Plaintext left from before an encryption key was set is sealed now (review M5).
+    // Plaintext left from before an encryption key was set is sealed now.
     await resealPlaintext(db, box, home, identityVault);
     const now = () => isoAt(clock.now());
 
@@ -208,7 +208,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       ...(config.auth.default_role ? { defaultRole: config.auth.default_role } : {}),
     });
     for (const [id, user] of Object.entries(config.users)) auth.upsertUser(id, user.role, user.tenants, "config");
-    // A user removed from console.yaml is removed here too, with their sessions (review M2).
+    // A user removed from console.yaml is removed here too, with their sessions.
     auth.pruneConfigUsers(Object.keys(config.users));
 
     const registry = new DaemonRegistry(db, box, now);

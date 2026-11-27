@@ -14,7 +14,7 @@ export interface ReceiptQuery {
   by?: string;
   /** With `tenant` (one chain): receipts after this seq. Across chains, use `after`. */
   after_seq?: number;
-  /** The opaque `next` of the previous page: a seq per chain, stable across chains (review LOW). */
+  /** The opaque `next` of the previous page: a seq per chain, stable across chains. */
   after?: string;
   limit?: number;
   /** One tenant's chain. Without it: every chain the principal may see. */
@@ -70,7 +70,7 @@ const matches = (r: Receipt, q: ReceiptQuery): boolean =>
 /**
  * Receipt chains (DESIGN 8.2): Console's own, and external HITL JSONL files opened read-only with `fileReceipts`,
  * each with its default chain and one chain per tenant. Verified on read with `verifyReceipts`; scoped principals
- * see only their tenants' chains. HITL SQLite and Postgres stores wait for HITL's read-only store opening (H2).
+ * see only their tenants' chains. HITL SQLite and Postgres stores wait for HITL's read-only store opening (DESIGN 6.1).
  */
 export class ReceiptSources {
   constructor(

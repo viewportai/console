@@ -16,7 +16,7 @@ import type { IdentityProof, ProxyRequest } from "./proxy.js";
 
 export const SIGN_IN_TTL_MS = 10 * 60_000;
 export const SESSION_IDLE_MS = 7 * 24 * 3_600_000;
-/** A session ends 30 days after sign-in however active it is (review M2). */
+/** A session ends 30 days after sign-in however active it is. */
 export const SESSION_MAX_MS = 30 * 24 * 3_600_000;
 export const TICKET_TTL_MS = 30_000;
 /** `created_by` of the CLI's own token: written on the machine only, never reachable through the API. */
@@ -218,7 +218,7 @@ export class Auth {
 
   /**
    * The principal as it stands now: a live socket re-checks it periodically and on every credential change, so a
-   * revoked token, a removed user or a narrowed role stops its stream (review M2). Undefined when it is gone.
+   * revoked token, a removed user or a narrowed role stops its stream. Undefined when it is gone.
    */
   async refresh(principal: Principal): Promise<Principal | undefined> {
     if (principal.session) return this.#bearer(principal.session);
@@ -234,7 +234,7 @@ export class Auth {
     const user = this.user(principal.id);
     if (user) return userPrincipal(user.id, user.role, user.tenants);
     // A proven identity with no user entry gets the configured default role now, never the one it signed in with
-    // (re-review L-E: a removed or re-roled user loses what it had).
+    // (a removed or re-roled user loses what it had).
     return this.options.defaultRole && this.options.mode !== "local"
       ? userPrincipal(principal.id, this.options.defaultRole, null)
       : undefined;

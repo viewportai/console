@@ -1,6 +1,6 @@
 /**
- * Default redaction of obvious secrets in agent output before Console caches or forwards it (FOUNDATIONS 8.3,
- * DESIGN 3.3). A library `redact` hook can replace or extend it. This is a seatbelt, not a guarantee.
+ * Default redaction of obvious secrets in agent output before Console caches or forwards it
+ * (DESIGN 3.3). A library `redact` hook can replace or extend it. This is a seatbelt, not a guarantee.
  */
 const PATTERNS: [RegExp, string][] = [
   [/\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,})/g, "[redacted:api_key]"],

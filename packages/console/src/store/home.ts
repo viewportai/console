@@ -87,7 +87,7 @@ export function ensureHome(home: string): void {
 /**
  * One writer per home (DESIGN 3.3). `console.lock` is a SQLite file held in an exclusive transaction for the life
  * of the process: the OS releases SQLite's file locks when the process dies, so a crash never leaves a lock that
- * blocks the next start (review M7), and no PID is ever guessed.
+ * blocks the next start, and no PID is ever guessed.
  */
 /** How long acquiring the home lock waits out another process's brief hold before saying the home is taken. */
 export const LOCK_WAIT_MS = 1000;

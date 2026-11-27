@@ -5,7 +5,7 @@ import type { Database } from "./db.js";
 import type { SecretBox } from "./secrets.js";
 
 /**
- * Console's Ed25519 review key (HITL H5): it signs every review Console sends a gate's `console` channel and every
+ * Console's Ed25519 review key (DESIGN 6.1): it signs every review Console sends a gate's `console` channel and every
  * status answer Console gives it. The private key never leaves Console; gates hold only the public key, from the
  * `?k=` of `VIEWPORT_HITL_CONSOLE_URL`. Kept like the other secrets at rest: sealed under
  * `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set (DESIGN 3.3).
@@ -45,7 +45,7 @@ export interface ReviewKeyKeychain {
 }
 
 /**
- * Load the review key, creating it on first use (review M5: it signs approvals, so it is kept like the identity).
+ * Load the review key, creating it on first use (it signs approvals, so it is kept like the identity).
  * With a keychain it lives there (a key found sealed in the database is moved over); without one it is sealed in
  * the database under `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set.
  */

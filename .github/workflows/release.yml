@@ -1,5 +1,5 @@
 name: release
-# Manual only until the owner approves releases (leads-brief). Nothing is published from here yet.
+# Manual only: nothing is published from here until the first release.
 on:
   workflow_dispatch:
 permissions:

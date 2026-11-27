@@ -6,7 +6,7 @@ import { REVIEW_KEY_CONTEXT } from "./review-key.js";
 import type { SecretBox } from "./secrets.js";
 
 /**
- * Secrets at rest (DESIGN 3.3, review M5): every column that holds one, with the context it is sealed under, so
+ * Secrets at rest (DESIGN 3.3): every column that holds one, with the context it is sealed under, so
  * Console can re-seal plaintext left from before an encryption key was set, and `doctor` can list what is not
  * sealed. Truthful by construction: `secrets_encrypted` is true only when nothing below is plaintext.
  */

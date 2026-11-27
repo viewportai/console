@@ -1,0 +1,34 @@
+name: Bug report
+description: Console does something different from what the docs or DESIGN.md say
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Security problems go to a private advisory, never a public issue (see SECURITY.md). Leave out tokens,
+        sign-in links, pairing links and secrets: Console treats all of them as credentials.
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Console commit (or package version), Node version, OS. For pairing issues, the daemon commit too.
+      placeholder: console 61bd4e4, Node 22.22.2, macOS 15
+    validations: { required: true }
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Inbox and answers, Sessions and live view, Pairing, Sources (evals, receipts, runs, HITL), Auth and access, CLI, Web UI, Other]
+    validations: { required: true }
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: The smallest config, command, API call or example that shows it. A failing test is best.
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+      description: Include the error `code` Console returned (for example `console.pair_failed`) and the doctor output if relevant.
+    validations: { required: true }

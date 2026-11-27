@@ -18,7 +18,7 @@ export interface InboxItem {
   args_digest?: string;
   /** What an answer binds to: the HITL action digest, or the daemon's `action_digest`. */
   digest: string;
-  /** HITL redact hook changed the args (H6). Daemon: false. */
+  /** HITL redact hook changed the args (DESIGN 6.1). Daemon: false. */
   redacted: boolean;
   /** Policy text, or text the agent wrote. They are shown differently. */
   reason?: { text: string; from: "policy" | "agent" };
