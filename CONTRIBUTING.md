@@ -37,7 +37,9 @@ make check   # everything CI runs, in order
 | `make examples` | every TS example with node and every Python example with uv (ruff first) |
 | `make docs` | the docs and README checker (`scripts/check-docs.mjs`) |
 | `make e2e` | Playwright against the built server with in-process daemons |
-| `make ui-sync` | the web UI's shared components still match the landing site's |
+
+Maintainers also run `make ui-sync LANDING=<website checkout> LANDING_REF=<branch or commit>`, outside `make check`:
+it fails when the design tokens and base components vendored in `packages/web/src/ui` drift from the website's.
 
 To run one example by hand after `make build`:
 

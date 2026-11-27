@@ -45,6 +45,9 @@ contract suite (`describeDaemonTransport` in `@viewportai/console/testing/vitest
 | `inbox`, `outbox` | Items, answers, exact bytes sent | 90 days after resolution |
 | `receipts` | Console's hash chains, one per tenant | Never deleted by Console |
 
+Retention runs at start and then every hour; `retention: { sessions_days, inbox_days }` in `console.yaml` changes
+the 30 and 90 days.
+
 Per-daemon quotas keep one bad daemon from crowding out others: 10,000 cached sessions, 200 pending inbox items,
 500 MB of cached events and a write-rate limit.
 

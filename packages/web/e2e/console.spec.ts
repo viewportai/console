@@ -1,5 +1,16 @@
 import { expect, test } from "@playwright/test";
-import { control, noHorizontalOverflow, signIn, signInWithToken, watchPage } from "./helpers";
+import {
+  assertFixtureAlive,
+  control,
+  noHorizontalOverflow,
+  openRow,
+  signIn,
+  signInWithToken,
+  watchPage,
+} from "./helpers";
+
+// A fixture server that died fails here with its own log, not as a vague timeout further on.
+test.beforeEach(assertFixtureAlive);
 
 test("signs in with a one-time link: the token leaves the URL and lives in localStorage, no cookies", async ({
   page,
@@ -47,9 +58,7 @@ test("answers a daemon approval from the inbox with the keyboard, and the receip
   const file = `src/e2e-answer-${Date.now()}.ts`;
   await control(`/agent?file=${encodeURIComponent(file)}`);
   await signIn(page, "/inbox");
-  const row = page.getByTestId("inbox-list").getByText(file);
-  await expect(row).toBeVisible();
-  await row.click();
+  await openRow(page, file);
   const detail = page.getByTestId("inbox-detail");
   await expect(detail.getByTestId("args")).toContainText(file);
   await expect(page).toHaveTitle(/^\(\d+\) Inbox/);
@@ -72,7 +81,7 @@ test("Enter on a focused Deny never approves, even with Approve armed", async ({
   const file = `src/e2e-h1-${Date.now()}.ts`;
   await control(`/agent?file=${encodeURIComponent(file)}`);
   await signIn(page, "/inbox");
-  await page.getByTestId("inbox-list").getByText(file).click();
+  await openRow(page, file);
   await page.locator("body").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("a");
   await expect(page.locator('[data-armed="true"]')).toContainText("Approve");
@@ -81,7 +90,7 @@ test("Enter on a focused Deny never approves, even with Approve armed", async ({
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("inbox-list").getByText(file)).toHaveCount(0);
   await page.goto("/inbox?view=recent");
-  await page.getByTestId("inbox-list").getByText(file).click();
+  await openRow(page, file);
   await expect(page.getByTestId("inbox-detail")).toContainText("Denied by");
   await expect(page.getByTestId("inbox-detail")).not.toContainText("Approved by");
 });
@@ -94,7 +103,7 @@ for (const [focusOn, key, expected, never] of [
     const file = `src/e2e-mirror-${key}-${Date.now()}.ts`;
     await control(`/agent?file=${encodeURIComponent(file)}`);
     await signIn(page, "/inbox");
-    await page.getByTestId("inbox-list").getByText(file).click();
+    await openRow(page, file);
     await page.getByRole("button", { name: new RegExp(focusOn) }).focus();
     await page.keyboard.press(key);
     // Arming moves focus to the armed button: what is armed, focused and said all agree.
@@ -104,7 +113,7 @@ for (const [focusOn, key, expected, never] of [
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("inbox-list").getByText(file)).toHaveCount(0);
     await page.goto("/inbox?view=recent");
-    await page.getByTestId("inbox-list").getByText(file).click();
+    await openRow(page, file);
     await expect(page.getByTestId("inbox-detail")).toContainText(expected);
     await expect(page.getByTestId("inbox-detail")).not.toContainText(never);
   });
@@ -137,7 +146,7 @@ test("Escape after arming disarms and takes focus off the button, so Enter sends
   const file = `src/e2e-esc-${Date.now()}.ts`;
   await control(`/agent?file=${encodeURIComponent(file)}`);
   await signIn(page, "/inbox");
-  await page.getByTestId("inbox-list").getByText(file).click();
+  await openRow(page, file);
   await page.keyboard.press("a");
   await expect(page.locator('[data-armed="true"]')).toBeFocused();
   await page.keyboard.press("Escape");
@@ -153,7 +162,7 @@ test("focus moving to Edit while Deny is armed disarms, so the hint never names 
   const file = `src/e2e-edit-${Date.now()}.ts`;
   await control(`/agent?file=${encodeURIComponent(file)}`);
   await signIn(page, "/inbox");
-  await page.getByTestId("inbox-list").getByText(file).click();
+  await openRow(page, file);
   await page.keyboard.press("d");
   await expect(page.locator('[data-armed="true"]')).toHaveAttribute("data-answer", "deny");
   await page.keyboard.press("Shift+Tab");
@@ -332,7 +341,7 @@ test.describe("phone width", () => {
     const file = `src/phone-${Date.now()}.ts`;
     await control(`/agent?file=${encodeURIComponent(file)}`);
     await signIn(page, "/inbox");
-    await page.getByText(file).filter({ visible: true }).first().click();
+    await openRow(page, file);
     const bar = page.getByTestId("answer-bar");
     await expect(bar.getByRole("button", { name: /Approve/ })).toBeInViewport();
     await expect(bar.getByRole("button", { name: /Deny/ })).toBeInViewport();

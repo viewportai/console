@@ -147,6 +147,23 @@ const daemonKey = (daemonId: string, approvalId: string) => `d.${daemonId}.${app
 const hitlKey = (sourceId: string, approvalId: string, approver: string) =>
   `h.${sourceId}.${approvalId}.${toBase64Url(utf8(approver))}`;
 
+/** The answer and reason an outbox row carries, from the exact bytes it sends. */
+function answerSent(row: OutboxRow): { answer: "approve" | "deny"; reason?: string } | undefined {
+  try {
+    const body = JSON.parse(row.body) as Record<string, unknown>;
+    if (row.kind === "daemon") {
+      const reason = typeof body.reason === "string" ? body.reason : undefined;
+      return { answer: body.decision === "allow" ? "approve" : "deny", ...(reason ? { reason } : {}) };
+    }
+    const data = (body.type === "approval.review" ? body.data : body) as Record<string, unknown>;
+    if (data.answer !== "approve" && data.answer !== "deny") return undefined;
+    const reason = typeof data.reason === "string" ? data.reason : undefined;
+    return { answer: data.answer, ...(reason ? { reason } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
 const statusFromHitl = (status: string): InboxStatus =>
   (["pending", "approved", "denied", "expired", "cancelled"] as const).find((s) => s === status) ?? "pending";
 
@@ -494,12 +511,12 @@ export class Inbox {
             : r.resolved_by === "session_ended"
               ? "cancelled"
               : "denied";
-      current.item.decision = {
+      this.#decide(current.item, {
         answer: r.decision === "allow" ? "approve" : "deny",
         by: r.resolved_by,
         at: r.at,
         ...(r.actor ? { actor: r.actor } : {}),
-      };
+      });
     } else current.item.status = "cancelled";
     current.item.answerable = false;
     this.#save(current);
@@ -572,11 +589,11 @@ export class Inbox {
       stored.item.status = status;
       stored.item.answerable = false;
       if (decided.decided_by)
-        stored.item.decision = {
+        this.#decide(stored.item, {
           answer: status === "approved" ? "approve" : "deny",
           by: decided.decided_by,
           at: decided.decided_at ?? isoNow(this.o.clock),
-        };
+        });
       this.#save(stored);
     }
   }
@@ -649,11 +666,11 @@ export class Inbox {
         stored.item.status = status;
         stored.item.answerable = false;
         if (data.decided_by)
-          stored.item.decision = {
+          this.#decide(stored.item, {
             answer: status === "approved" ? "approve" : "deny",
             by: data.decided_by,
             at: data.decided_at ?? isoNow(this.o.clock),
-          };
+          });
       }
       this.#save(stored);
     }
@@ -838,6 +855,24 @@ export class Inbox {
     );
   }
 
+  /**
+   * Who answered through Console, and why: the outbox row whose answer matches the decision gives the person (the
+   * Console user or token, `principal.by`) and the typed reason, so a decision recorded by the daemon as
+   * `peer:<Console>` still says "approved by console:dana: Release checklist done".
+   */
+  #person(itemKey: string, answer: "approve" | "deny"): { person: string; reason?: string } | undefined {
+    const rows = this.o.db.all<OutboxRow>("SELECT * FROM outbox WHERE item_key = ? ORDER BY created_at DESC", itemKey);
+    for (const row of rows) {
+      const sent = answerSent(row);
+      if (sent?.answer === answer) return { person: row.principal, ...(sent.reason ? { reason: sent.reason } : {}) };
+    }
+    return undefined;
+  }
+
+  #decide(item: InboxItem, decision: NonNullable<InboxItem["decision"]>): void {
+    item.decision = { ...decision, ...this.#person(item.key, decision.answer) };
+  }
+
   #row(id: string): OutboxRow | undefined {
     return this.o.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id);
   }
@@ -949,11 +984,11 @@ export class Inbox {
     try {
       const result = await this.o.hub.request(row.target, body);
       item.status = result.decision === "allow" ? "approved" : "denied";
-      item.decision = {
+      this.#decide(item, {
         answer: result.decision === "allow" ? "approve" : "deny",
         by: result.resolved_by,
         at: isoNow(this.o.clock),
-      };
+      });
       item.answerable = false;
       delete item.delivery;
       this.#save(stored);
@@ -990,7 +1025,7 @@ export class Inbox {
               : decision === "approve"
                 ? "approved"
                 : "denied";
-        item.decision = { answer: decision, by, at: isoNow(this.o.clock) };
+        this.#decide(item, { answer: decision, by, at: isoNow(this.o.clock) });
         item.answerable = false;
         delete item.delivery;
         this.#save(stored);
@@ -1078,11 +1113,11 @@ export class Inbox {
       if (approvalStatus !== "pending") {
         item.status = approvalStatus;
         item.answerable = false;
-        item.decision = {
+        this.#decide(item, {
           answer: approvalStatus === "approved" ? "approve" : "deny",
           by: row.principal,
           at: isoNow(this.o.clock),
-        };
+        });
       }
       this.#save(stored);
       this.#finish(row, approvalStatus === "pending" ? "accepted" : "decided");
@@ -1152,9 +1187,11 @@ export class Inbox {
     }
   }
 
-  /** Retention: items resolved more than 90 days ago (DESIGN 3.3). */
+  /** Retention (DESIGN 3.3): items resolved before `beforeIso`, with their finished outbox rows. */
   prune(beforeIso: string): number {
-    return this.o.db.run("DELETE FROM inbox WHERE resolved_at IS NOT NULL AND resolved_at < ?", beforeIso).changes;
+    const n = this.o.db.run("DELETE FROM inbox WHERE resolved_at IS NOT NULL AND resolved_at < ?", beforeIso).changes;
+    if (n > 0) this.o.db.run("DELETE FROM outbox WHERE state = 'done' AND item_key NOT IN (SELECT key FROM inbox)");
+    return n;
   }
 
   /** Pull HITL status every minute (DESIGN 6.1): a missed `approval.decided` never leaves an item wrong for long. */

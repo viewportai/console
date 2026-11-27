@@ -142,7 +142,7 @@ describe("why an item cannot be answered", () => {
   });
 });
 
-describe("never going backwards (review M1)", () => {
+describe("an item never goes back to an older copy", () => {
   it("a late pending copy never replaces a decided one", () => {
     const decided = item({ key: "a", status: "approved" });
     expect(upsertItem([decided], { ...decided, status: "pending" })[0]!.status).toBe("approved");
@@ -160,7 +160,7 @@ describe("never going backwards (review M1)", () => {
   });
 });
 
-describe("keyboard targets (review H1)", () => {
+describe("Enter belongs to the focused control", () => {
   it("Enter belongs to buttons, links and fields, not to the page", () => {
     const button = document.createElement("button");
     const inner = document.createElement("span");

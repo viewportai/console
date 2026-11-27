@@ -27,7 +27,7 @@ import { formatDuration, formatTime, relativeTime } from "../../lib/time";
 import { Button } from "../../ui/button";
 import { PairResult, type PairResultData } from "../pair/PairPage";
 
-/** The owner decision on isolation copy: plain, conditional, never claiming a sandbox that is not enforced. */
+/** The isolation warning: plain, conditional, and never claiming a sandbox the daemon does not enforce. */
 export function isolationWarning(d: Pick<DaemonView, "child_isolation" | "name" | "daemon_id">): string | undefined {
   if (d.child_isolation !== "none") return undefined;
   return `Agents on ${d.name ?? d.daemon_id} run without isolation. If they run as the same OS user, they can read the daemon's home and this Console's key.`;
@@ -265,7 +265,7 @@ export function DaemonDetailPage() {
             <span className="text-faint">/</span>
           </>
         }
-        title={<Visible text={d.name ?? d.daemon_id} />}
+        title={<Visible text={d.name ?? d.daemon_id} className="daemon-name" />}
         meta={
           <>
             <ConnectionLabel daemon={d} />
@@ -321,10 +321,12 @@ export function DaemonDetailPage() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     setSaving(true);
+                    const saved = name;
                     try {
-                      await client.daemons.update(d.daemon_id, { name: (name ?? "").trim() || null });
+                      await client.daemons.update(d.daemon_id, { name: (saved ?? "").trim() || null });
                       await queries.invalidateQueries({ queryKey: qk.daemons });
-                      setName(null);
+                      // Keep anything typed while the save was in flight.
+                      setName((current) => (current === saved ? null : current));
                     } finally {
                       setSaving(false);
                     }

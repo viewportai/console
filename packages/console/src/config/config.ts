@@ -66,12 +66,23 @@ export const ConfigFile = z
     users: z.record(z.string(), UserEntry).optional(),
     sources: z.array(SourceEntry).optional(),
     cache: z.object({ output: z.boolean().optional() }).strict().optional(),
+    // Days to keep ended sessions (with their cached events) and resolved inbox items (with their outbox rows).
+    retention: z
+      .object({
+        sessions_days: z.number().int().positive().optional(),
+        inbox_days: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
     auto_pair: z.boolean().optional(),
     receipts: z.object({ anchor_to: z.string().optional() }).strict().optional(),
     daemon: z.object({ home: z.string().optional(), local_direct_url: z.string().optional() }).strict().optional(),
   })
   .strict();
 export type ConfigFile = z.infer<typeof ConfigFile>;
+
+/** Documented defaults (DESIGN 3.3): ended sessions 30 days, resolved inbox items 90 days. */
+export const DEFAULT_RETENTION = { sessions_days: 30, inbox_days: 90 } as const;
 
 export interface ResolvedConfig {
   host: string;
@@ -81,6 +92,7 @@ export interface ResolvedConfig {
   users: Record<string, { role: "viewer" | "controller" | "admin"; tenants: string[] | null }>;
   sources: NonNullable<ConfigFile["sources"]>;
   cache: { output: boolean };
+  retention: { sessions_days: number; inbox_days: number };
   auto_pair: boolean;
   anchor_to?: string;
   daemon: { home?: string; local_direct_url?: string };
@@ -156,6 +168,10 @@ export function resolveConfig(
     users,
     sources: file.sources ?? [],
     cache: { output: output === undefined ? (file.cache?.output ?? true) : output !== "false" },
+    retention: {
+      sessions_days: file.retention?.sessions_days ?? DEFAULT_RETENTION.sessions_days,
+      inbox_days: file.retention?.inbox_days ?? DEFAULT_RETENTION.inbox_days,
+    },
     auto_pair:
       flags.autoPair ??
       (env.VIEWPORT_CONSOLE_AUTO_PAIR === undefined

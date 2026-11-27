@@ -1,10 +1,34 @@
+import fs from "node:fs";
 import { expect, type Page } from "@playwright/test";
 
 const PORT = Number(process.env.E2E_PORT ?? 7391);
 export const CONTROL = `http://127.0.0.1:${PORT + 1}`;
 
+/** The last lines of the fixture's own log (its errors and why it stopped). */
+export function fixtureLogTail(lines = 40): string {
+  const file = process.env.E2E_FIXTURE_LOG;
+  if (!file || !fs.existsSync(file)) return "(no fixture log)";
+  return fs.readFileSync(file, "utf8").trimEnd().split("\n").slice(-lines).join("\n");
+}
+
+/** Fail with the fixture's last words when its server is gone, instead of a vague timeout in the test. */
+export async function assertFixtureAlive(): Promise<void> {
+  try {
+    const response = await fetch(`${CONTROL}/health`);
+    if (response.ok) return;
+    throw new Error(`status ${response.status}`);
+  } catch (error) {
+    throw new Error(
+      `The e2e fixture server is not answering (${String(error)}). Its log ends with:\n${fixtureLogTail()}`,
+    );
+  }
+}
+
 export async function control<T = Record<string, unknown>>(path: string): Promise<T> {
-  const response = await fetch(`${CONTROL}${path}`);
+  const response = await fetch(`${CONTROL}${path}`).catch(async (error) => {
+    await assertFixtureAlive();
+    throw error;
+  });
   if (!response.ok) throw new Error(`control ${path}: ${response.status} ${await response.text()}`);
   return (await response.json()) as T;
 }
@@ -55,4 +79,20 @@ export async function noHorizontalOverflow(page: Page) {
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(overflow, `horizontal overflow on ${page.url()}`).toBeLessThanOrEqual(0);
+}
+
+/**
+ * Open an inbox row by its text. The inbox shows at most six rows per source until "Show N more" is clicked, so a
+ * row may be hidden behind its group's cap: expand the groups until the row is there.
+ */
+export async function openRow(page: Page, text: string) {
+  const list = page.getByTestId("inbox-list");
+  const row = list.getByText(text).first();
+  await expect(async () => {
+    if (!(await row.isVisible())) {
+      for (const more of await list.getByRole("button", { name: /^Show \d+ more from/ }).all()) await more.click();
+    }
+    await expect(row).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 10_000 });
+  await row.click();
 }

@@ -96,7 +96,9 @@ describe("createConsole wiring", () => {
     expect(index.headers.get("content-type")).toContain("text/html");
     expect(index.headers.get("content-security-policy")).toContain("script-src 'self'");
     expect((await tc.fetch("/assets/app.js")).headers.get("content-type")).toContain("text/javascript");
-    expect(await (await tc.fetch("/.env")).text()).toContain("<title>Console</title>");
+    const dotfile = await tc.fetch("/.env");
+    expect(dotfile.status).toBe(404);
+    expect(await dotfile.text()).not.toContain("SECRET");
     expect((await tc.fetch("/hooks/nope")).status).toBe(404);
     expect(TEST_CONSOLE_URL).toBe("http://console.test");
   });

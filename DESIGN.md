@@ -74,10 +74,10 @@ One process; each long-lived component sits behind an interface so tests swap it
   cache, request lanes and the `session.updated` feed (5). Two transports implement the same contract suite: the
   daemon's own client (Direct, Relay, local socket) and an in-process daemon for tests and examples.
 - `Inbox`: merges approvals from daemons and HITL sources and answers them through a durable outbox (6).
-- `Sources`: one registry for every source kind (6.1, 7, 8.2, 5.5).
+- `SourceRegistry`: one registry for every source kind (6.1, 7, 8.2, 5.5).
 - `Auth`: sign-in, sessions, tokens, roles, tenant scopes (3.5, 3.6).
-- `LiveGateway`: the browser WebSocket with per-socket backpressure (5.2).
-- `Api`: Hono routes, Fetch-native (12).
+- `LiveConnection`: one per browser WebSocket, with per-socket backpressure (5.2).
+- `createApp()`: the Hono routes, Fetch-native (12).
 
 ### 3.3 Storage, secrets and config
 
@@ -143,7 +143,7 @@ single-install: tenant scoping shows each team its slice; it is not for mutually
 |---|---|---|
 | Answer an approval | Outbox message id per (item, principal, digest) | Returns the first result; the source dedupes by message id |
 | Start a session | `idempotency_key` per submit | The same session |
-| Input, resize, interrupt, stop | Request id, recorded as pending before sending | Returns the first result. A daemon error frees the id; a lost channel after sending makes it unknown and a retry is refused (`console.conflict`) until the caller checks the session's events |
+| Input, resize, interrupt, stop | Request id, recorded as pending before sending | Returns the first result. A daemon error frees the id. After a lost channel the outcome is unknown, so a retry is refused (`console.conflict`) until the caller checks the session's events |
 | Pair a daemon | The single-use offer | An ambiguous outcome is checked with a session-mode connect (4.2) |
 | HITL delivery | Inbound message id | 200, no change |
 | Append a receipt | `op_id` on every Console entry | Skipped when already in the chain |
@@ -365,11 +365,18 @@ JetBrains Mono for ids, args and digests, light and dark themes, dense tables, e
 
 ## 10. Stack
 
-Node 22.13 or newer with TypeScript strict; Hono on `@hono/node-server` and `ws`; zod plus the daemon's protocol
-schemas; `node:sqlite`; `@viewportai/daemon/client` for channels; `@viewportai/hitl` for receipts, verification,
-stores and webhook signatures; `@viewportai/evals-viewer`. The web UI is React 19 with Vite, TanStack Router, Query
-and Virtual, Tailwind, and xterm.js, served by Console itself (a static SPA plus Hono: no server rendering of agent
-output). Tests: vitest and Playwright. Lint and format: biome.
+| Layer | Choice |
+|---|---|
+| Runtime | Node 22.13 or later, TypeScript strict |
+| Server | Hono on `@hono/node-server`, `ws` for WebSockets |
+| Storage and validation | `node:sqlite`; zod plus the daemon's protocol schemas |
+| Siblings | `@viewportai/daemon/client` for channels; `@viewportai/hitl` for receipts, stores and webhook signatures; `@viewportai/evals-viewer` |
+| Web UI | React 19, Vite, TanStack Router, Query and Virtual, Tailwind, xterm.js |
+| Tests, lint | vitest, Playwright, biome |
+
+The web UI is a static SPA served by Console itself, so agent output is never rendered on the server. Its design
+tokens and a few base components (`packages/web/src/ui`) are vendored from the Viewport website, so Console looks
+like the rest of Viewport. Maintainers check them against the site's repository with `make ui-sync`.
 
 ## 11. Security model
 
@@ -413,7 +420,7 @@ all of it.
 
 ```
 packages/console/   @viewportai/console: server, CLI (viewport-console), client, testing helpers
-  src/{server,auth,daemons,cache,inbox,sources,receipts,trajectories,store,cli,client,testing}/
+  src/{server,auth,config,daemons,pairing,cache,inbox,sources,receipts,trajectories,store,cli,client,testing,util}/
 packages/web/       the React web UI, built into packages/console/dist/web
 examples/ts/        keyless TypeScript examples          examples/python/   keyless Python examples (uv)
 docs/               documentation pages; code comes from examples/ by reference

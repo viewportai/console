@@ -108,7 +108,7 @@ describe("a session's events in the browser (DESIGN 5.2)", () => {
   });
 });
 
-describe("ordered without re-sorting (review M4)", () => {
+describe("events stay in seq order without re-sorting", () => {
   it("appends in order and inserts a late event in place", () => {
     const list = [ev(1), ev(2), ev(5)] as never[];
     expect(insertSorted(list, ev(6) as never)).toBe(true);
@@ -227,6 +227,14 @@ describe("no push is lost between the list read and the live subscription", () =
     expect(mergeRecentSessions([s("ses_old", 12)]).find((x) => x.id === "ses_old")?.last_seq).toBe(12);
     // Pushes expire after a minute.
     expect(mergeRecentSessions([], Date.now() + 120_000)).toEqual([]);
+    forgetRecent();
+  });
+
+  it("the inbox topic's first result is remembered, so an older read cannot drop its items", () => {
+    forgetRecent();
+    const q = new QueryClient();
+    applyLiveMessage(q, { type: "result", ok: true, data: { items: [item({ key: "hitl-1" })] } });
+    expect(mergeRecentItems([]).map((i) => i.key)).toEqual(["hitl-1"]);
     forgetRecent();
   });
 

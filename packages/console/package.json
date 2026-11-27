@@ -1,7 +1,7 @@
 {
   "name": "@viewportai/console",
   "version": "0.0.0",
-  "description": "A local, self-hostable control plane for agents you run yourself: pair daemons, watch sessions live, answer every approval from one inbox, browse eval runs and receipt chains.",
+  "description": "A self-hosted control plane for the agents you run: one inbox for every approval they ask for, plus live sessions, eval runs and receipts you can verify.",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,

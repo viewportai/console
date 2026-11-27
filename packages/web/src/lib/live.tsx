@@ -153,6 +153,10 @@ export function applyLiveMessage(
 ): void {
   if (message.type === "result" && message.ok && message.data) {
     const data = message.data as { items?: InboxItem[]; daemons?: DaemonView[] };
+    if (data.items) {
+      // Remembered like pushes: an inbox read that started before this result cannot overwrite it.
+      for (const item of data.items) rememberItem(item);
+    }
     if (data.items)
       queries.setQueryData<InboxItem[]>(qk.inbox, (old) => {
         let list = old ?? [];

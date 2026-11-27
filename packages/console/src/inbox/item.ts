@@ -37,7 +37,16 @@ export interface InboxItem {
   progress?: { approvals: number; required: number };
   delivery?: { state: "sending" | "failed"; error?: { code: string; message: string } };
   /** Who decided, wherever they did. `by` is what the source recorded; `actor` is a claim echoed by the daemon. */
-  decision?: { answer: "approve" | "deny"; by: string; at: string; actor?: string };
+  decision?: {
+    answer: "approve" | "deny";
+    by: string;
+    at: string;
+    actor?: string;
+    /** The Console user or token whose answer decided it (`console:dana`, `console:token:<name>`), when it came through Console. */
+    person?: string;
+    /** The reason that person typed. */
+    reason?: string;
+  };
   /**
    * Whether Console can answer it now, and why not: the full action is still loading (`loading`), failed its
    * digest check (`digest_mismatch`), the source cannot take answers from Console (`no_reply_channel`).

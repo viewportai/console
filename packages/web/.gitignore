@@ -1,2 +1,7 @@
 test-results/
 playwright-report/
+# The e2e build of the web UI (never the dist/web a running Console serves).
+.e2e-web/
+.e2e-web.tmp-*/
+.e2e-web.old-*/
+e2e-logs/

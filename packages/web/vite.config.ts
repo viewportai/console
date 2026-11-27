@@ -4,6 +4,9 @@ import { defineConfig } from "vite";
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
+// Tests only (the stale-chunk e2e): a tag in every chunk name, so a rebuild of unchanged code still renames them.
+const tag = process.env.WEB_BUILD_TAG ? `-${process.env.WEB_BUILD_TAG.replace(/[^a-z0-9]/gi, "")}` : "";
+
 /**
  * The SPA builds into packages/console/dist/web, which the Console server serves with its strict CSP
  * (DESIGN 11 row 2): no inline scripts or styles, so nothing here may inline either.
@@ -26,6 +29,13 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     sourcemap: false,
     chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        entryFileNames: `assets/[name]-[hash]${tag}.js`,
+        chunkFileNames: `assets/[name]-[hash]${tag}.js`,
+        assetFileNames: `assets/[name]-[hash]${tag}[extname]`,
+      },
+    },
   },
   server: {
     port: 5173,

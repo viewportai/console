@@ -265,9 +265,16 @@ describe("sessions over the API (DESIGN 5)", () => {
     expect(trajectory.$schema).toContain("trajectory/v1");
     const list = await cam.sessions.list({ tenant: "acme" });
     expect(list.sessions.map((s) => s.id)).toEqual([session.id]);
-    await expect(tc.receipts).toHaveReceipt("operator_action", { action: "session_input", input_bytes: 2 });
+    // One receipt per input request (a repeat of the same request id is not a second one), naming the session.
+    await expect(tc.receipts).toHaveReceipt("operator_action", {
+      action: "session_input",
+      input_bytes: 2,
+      session_id: session.id,
+      daemon_id: daemon.daemon_id,
+    });
     const receipts = await cam.receipts.list({ kind: "operator_action" });
     expect(JSON.stringify(receipts)).not.toContain('"go"');
+    expect(receipts.filter((r) => r.action === "session_input")).toHaveLength(1);
     await expect(cam.sessions.input(daemon.daemon_id, session.id, { text: "late" })).rejects.toMatchObject({
       code: "console.daemon_error",
     });

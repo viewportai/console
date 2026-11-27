@@ -9,6 +9,7 @@ import { type ConsoleApp, type ConsoleOptions, createConsole } from "../console.
 import { isConsoleError } from "../errors.js";
 import { formatFingerprint } from "../pairing/keys.js";
 import { readPrivateFile, resolveHome, writePrivateFile } from "../store/home.js";
+import { forgetKeychain } from "../store/identity.js";
 
 /** Where the CLI writes: injectable so tests capture output. */
 export interface CliIO {
@@ -18,6 +19,8 @@ export interface CliIO {
   cwd: string;
   /** Open a URL in the browser. */
   open?(url: string): void;
+  /** Whether a person is at a terminal (stdin is a TTY). `open` opens the browser only then. */
+  interactive?: boolean;
   /** Wait for a shutdown signal (serve). */
   untilSignal?(): Promise<void>;
   /** Library options merged into every createConsole (tests). */
@@ -28,7 +31,7 @@ const USAGE = `viewport-console [command] [options]
 
   (no command) | serve     run Console in the foreground (opens the browser, pairs the local daemon, adds default sources)
   up | down | logs         run Console as a background service
-  open                     print a new sign-in link
+  open                     print a new single-use sign-in link (and open it, when run in a terminal)
   pair [<link>]            pair a daemon from a link; no argument: the daemon on this machine
   daemons [rm <id>]        list or remove paired daemons
   sources [add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>]
@@ -37,6 +40,7 @@ const USAGE = `viewport-console [command] [options]
   receipts [verify | anchor]
   identity                 print Console's fingerprint and where its key is stored
   doctor
+  forget --home <dir>      remove that home's keys from the OS keychain (files are left as they are)
 
 Options:
   --home <dir>   Console's home (default VIEWPORT_CONSOLE_HOME, else ~/.viewport/console)
@@ -177,6 +181,8 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         return await serve(home, flags, io);
       case "up":
         return up(home, flags, io);
+      case "forget":
+        return await forget(home, flags, io);
       case "down":
         return down(home, io);
       case "logs": {
@@ -191,7 +197,9 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         case "open": {
           const url = await client.signInLink();
           io.out(url);
-          if (flags.open) io.open?.(url);
+          // The link is single use: open the browser only for a person at a terminal, never for a script that
+          // captures the printed link.
+          if (flags.open && io.interactive) io.open?.(url);
           return 0;
         }
         case "pair": {
@@ -418,6 +426,29 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
     fs.rmSync(path.join(home, "server.json"), { force: true });
     await app.close();
   }
+}
+
+/**
+ * `forget --home <dir>`: remove the home's keys from the OS keychain, which `rm -rf` of the home leaves behind. It
+ * never deletes files and needs an explicit `--home`, so the default home's identity is never forgotten by accident.
+ */
+async function forget(home: string, flags: Flags, io: CliIO): Promise<number> {
+  if (!flags.home) {
+    io.err("forget needs an explicit --home <dir>: it removes that home's keys from the OS keychain.");
+    return 2;
+  }
+  if (fs.existsSync(path.join(home, "server.json"))) {
+    io.err(`A Console may be running on ${home}. Stop it first (viewport-console --home ${home} down).`);
+    return 1;
+  }
+  const removed = await forgetKeychain(home);
+  io.out(
+    removed.length > 0
+      ? `Removed ${removed.join(" and ")} from the keychain for ${path.resolve(home)}.`
+      : `No keychain entries for ${path.resolve(home)}.`,
+  );
+  if (fs.existsSync(home)) io.out(`Files are left as they are: delete ${home} yourself if you no longer need it.`);
+  return 0;
 }
 
 function up(home: string, flags: Flags, io: CliIO): number {

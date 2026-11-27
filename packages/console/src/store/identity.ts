@@ -134,6 +134,26 @@ export async function keychainEntry(service: string, account: string): Promise<K
 export interface KeyringEntry {
   getPassword(): Promise<string | null | undefined>;
   setPassword(password: string): Promise<void>;
+  deletePassword?(): Promise<boolean>;
+}
+
+/** The keychain services Console stores a home's keys under (account: the home's absolute path). */
+export const KEYCHAIN_SERVICES = ["viewport-console", "viewport-console-review"] as const;
+
+/**
+ * Remove a home's keys from the OS keychain (its identity and review key). Files are never touched. Returns the
+ * services an entry was removed from; empty when there is no keychain or nothing was stored.
+ */
+export async function forgetKeychain(
+  home: string,
+  open: (service: string, account: string) => Promise<KeyringEntry | undefined> = keychainEntry,
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (const service of KEYCHAIN_SERVICES) {
+    const entry = await open(service, path.resolve(home));
+    if (entry?.deletePassword && (await entry.getPassword()) && (await entry.deletePassword())) removed.push(service);
+  }
+  return removed;
 }
 
 /**

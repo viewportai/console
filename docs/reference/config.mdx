@@ -27,6 +27,7 @@ sources:
   - { kind: trajectories, name: bookings, dir: /data/trajectories }
   - { kind: hitl_store, name: refunds-store, path: /data/hitl.sqlite }
 cache: { output: true }    # false: never cache terminal output; read it from the daemon
+retention: { sessions_days: 30, inbox_days: 90 }   # swept at start and hourly; receipts are never deleted
 auto_pair: true            # pair the daemon running as this user on start
 receipts: { anchor_to: /backup/console-anchors.jsonl }
 daemon:

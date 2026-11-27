@@ -27,7 +27,7 @@ The first version of Viewport Console. Nothing is published yet; the first relea
   JSONL trajectory stores stitched across episodes.
 - **Access.** Local sign-in links, bearer sessions, named tokens with scopes that never exceed their creator's,
   roles and tenant scopes, and proxy sign-in through Tailscale, Cloudflare Access or a header with a shared secret
-  (tested against local fakes, not yet against live proxies).
+  (tested against local fakes, not live proxies).
   Every daemon payload passes a redactor before Console stores or returns it.
 - **Interfaces.** The HTTP API, a live WebSocket with backpressure, `@viewportai/console/client`, the
   `viewport-console` CLI, `createTestConsole()`, vitest matchers and the `describeDaemonTransport` contract suite.

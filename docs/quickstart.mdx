@@ -14,10 +14,12 @@ description: Run a daemon and Console from source, pair them, watch a session li
   `viewport-daemon` package on npm today is 0.31.0, an earlier daemon with a different CLI (it ships only `vpd`), so
   use the 0.32.0 checkout from the same Install steps. Nothing below needs an API key.
 
-Both CLIs run through aliases until they are published. Set `DAEMON` to your daemon checkout:
+Both CLIs run through aliases until they are published.
+
+From `console/`, in the sibling layout from the Install steps:
 
 ```bash
-DAEMON=/path/to/your/daemon/checkout
+DAEMON=$PWD/../_work/m5/daemon
 alias viewport-console="node $PWD/packages/console/dist/cli/bin.js"
 alias viewport-daemon="node $DAEMON/dist/cli/bin.js"
 ```
@@ -47,7 +49,8 @@ viewport-console serve --home ~/vpc-try
 #  Sign in: http://127.0.0.1:7071/login#t=...
 ```
 
-Open the sign-in link (single use, 10 minutes; `viewport-console --home ~/vpc-try open` prints a new one). On start
+`serve` opens your browser at the sign-in link; add `--no-open` to only print it. The link is single use and lasts
+10 minutes, and `viewport-console --home ~/vpc-try open` prints a new one. On start
 Console reads the daemon's owner token (0600, owned by you), asks it over its local socket for a single-use offer,
 checks the offer's key against the daemon's `hello`, and redeems it. Console then holds a `controller` pairing,
 never the owner token. Node may also print an `ExperimentalWarning` for `node:sqlite`; it is harmless.
@@ -58,10 +61,14 @@ In a second shell (set the aliases and `VIEWPORT_HOME` again):
 
 ```bash
 viewport-daemon start command --cwd "$PWD" -- npm --version
-viewport-daemon start claude-code "fix the failing test"   # needs Claude Code installed and signed in
 ```
 
-Both show up live in Console's Sessions. When an agent asks to run a tool, the approval lands in the Inbox.
+The session shows up live in Console's Sessions.
+
+Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code installed.
+Sandboxed sessions need their own login: run `claude setup-token`, then `viewport-daemon claude-token` and paste
+the token (or set `ANTHROPIC_API_KEY` for the daemon). Without one, the daemon says exactly that. When an agent asks
+to run a tool, the approval lands in the Inbox.
 
 ## 4. The same from code
 

@@ -10,6 +10,7 @@ import { canControlDaemon, useApp } from "../../lib/app";
 import { download } from "../../lib/download";
 import { useLive } from "../../lib/live";
 import { daemonsQuery, qk, sessionQuery } from "../../lib/queries";
+import { importWithReload } from "../../lib/stale-build";
 import { relativeTime } from "../../lib/time";
 import type { SessionViewName } from "../../router";
 import { Button } from "../../ui/button";
@@ -19,7 +20,7 @@ import { foldConversation, formatCost, formatTokens, usageTotals } from "./model
 import { SessionTimeline } from "./SessionTimeline";
 import { useSessionStream } from "./stream";
 
-const Terminal = lazy(() => import("./Terminal"));
+const Terminal = lazy(importWithReload(() => import("./Terminal")));
 
 /**
  * One session (DESIGN 5.3, 5.4): Conversation, Terminal, Timeline and Events over one event stream; start, input,

@@ -22,7 +22,7 @@ const { inProcessDaemon, inProcessNetwork } = await import(
 const { systemClock } = await load("@viewportai/daemon");
 const daemonTesting = await load("@viewportai/daemon/testing");
 const { createTestSupervisor, fakeRunner, say, callTool, output, waitForInput, exit, modelCall, fail } = daemonTesting;
-const { Gate, memory } = await load("@viewportai/hitl");
+const { Gate, memory, ReceiptLog, fileReceipts } = await load("@viewportai/hitl");
 const { webhook } = await load("@viewportai/hitl/webhook");
 const { emit } = await load("@viewportai/core");
 const { durableTrace, jsonl } = await load("@viewportai/core/store");
@@ -30,11 +30,28 @@ const { durableTrace, jsonl } = await load("@viewportai/core/store");
 const PORT = Number(process.env.CONSOLE_PORT ?? 7391);
 const CONTROL_PORT = Number(process.env.CONTROL_PORT ?? PORT + 1);
 const GATE_PORT = Number(process.env.GATE_PORT ?? PORT + 2);
-const webRoot = path.resolve(consoleDir, "dist/web");
+// The e2e build of the web UI (make e2e-web), never the dist/web a running Console serves.
+const webRoot = path.resolve(process.env.E2E_WEB_ROOT ?? path.join(here, "..", ".e2e-web"));
+if (!fs.existsSync(path.join(webRoot, "index.html"))) throw new Error(`No web build at ${webRoot}: run make e2e-web`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vc-web-e2e-"));
 const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true });
 // Exactly this run's temp dir goes, however the process ends.
 process.on("exit", cleanup);
+
+// The fixture's own log: every error it survives, and the reason it stopped. Playwright's checks read its tail when
+// the server is gone, and CI uploads the directory on failure.
+const LOG =
+  process.env.E2E_FIXTURE_LOG ?? path.join(here, "..", "e2e-logs", `fixture-${process.env.CONSOLE_PORT ?? 7391}.log`);
+fs.mkdirSync(path.dirname(LOG), { recursive: true });
+const log = (what, error) => {
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error ?? "");
+  fs.appendFileSync(LOG, `${new Date().toISOString()} ${what}${detail ? `\n${detail}` : ""}\n`);
+};
+log(`start pid ${process.pid}`);
+// One failing request or stray rejection never takes the server down: it is logged and the fixture carries on.
+process.on("uncaughtException", (error) => log("uncaught exception (kept running)", error));
+process.on("unhandledRejection", (error) => log("unhandled rejection (kept running)", error));
+process.on("exit", (code) => log(`exit ${code}`));
 
 // ---- payloads ------------------------------------------------------------------------------------------------
 const XSS = [
@@ -109,6 +126,13 @@ const runners = {
       callTool("Bash", { command: BIDI, why: XSS }, { approval: true }),
       fail(`failed: ${XSS}`),
     ]),
+  lint: () =>
+    fakeRunner("npm-lint", [
+      output("\u001b[1m$ npm run lint\u001b[0m\r\n"),
+      output("Checked 142 files in 61ms. No fixes applied.\r\n"),
+      say("Lint is clean."),
+      exit(0),
+    ]),
   failing: () =>
     fakeRunner("codex", [
       say("Running migrations."),
@@ -148,6 +172,7 @@ const buildBox = await pairDaemon("build-box", [
   runners.chat(),
   runners.xss(),
   runners.failing(),
+  runners.lint(),
 ]);
 // A runner whose approval names the file in its prompt, so each e2e test gets its own approval.
 const writer = {
@@ -161,6 +186,9 @@ const writer = {
     ]).start({ ...spec, prompt: undefined }, io),
 };
 const laptop = await pairDaemon("laptop", [runners.write(), writer], { isolation: "home" });
+// A daemon with the real command runner (no fake shadows it): its sessions are real child processes with real
+// terminal output, the way an operator's `viewport-daemon` runs them.
+const workstation = await pairDaemon("workstation", []);
 // A real project directory for the sessions' cwd: the daemon's child sandbox refuses system locations. It lives in
 // this run's temp dir and goes away with it.
 const projectDir = path.join(tmp, "api");
@@ -201,17 +229,23 @@ const gate = new Gate({
 });
 const gateHandler = gate.webhooks({ basePath: "/hitl" });
 const gateServer = createServer(async (req, res) => {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  const response = await gateHandler(
-    new Request(`http://127.0.0.1:${GATE_PORT}${req.url}`, {
-      method: req.method,
-      headers: req.headers,
-      ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
-    }),
-  );
-  res.writeHead(response.status, Object.fromEntries(response.headers));
-  res.end(Buffer.from(await response.arrayBuffer()));
+  try {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const response = await gateHandler(
+      new Request(`http://127.0.0.1:${GATE_PORT}${req.url}`, {
+        method: req.method,
+        headers: req.headers,
+        ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
+      }),
+    );
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  } catch (error) {
+    log(`gate request failed: ${req.method} ${req.url}`, error);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }
 });
 await new Promise((r) => gateServer.listen(GATE_PORT, "127.0.0.1", r));
 const issueRefund = gate.tool({
@@ -282,8 +316,45 @@ async function seed() {
   await start(buildBox, "gemini-cli", { name: "deploy", tenant: "globex" });
   await start(laptop, "codex", { name: "billing rate", tenant: "acme" });
   void issueRefund({ order_id: "A-1002", amount: 900 }).catch(() => {});
+  // Finished sessions: one exited cleanly, one failed, one stopped by its operator.
+  await start(buildBox, "npm-lint", { name: "lint", tenant: "acme" });
+  await start(buildBox, "codex", { name: "migrate", tenant: "acme" });
+  const staging = await start(buildBox, "gemini-cli", { name: "staging check", tenant: "acme" });
+  await buildBox.supervisor.stop(staging.id ?? staging.info?.id, 0).catch(() => {});
+  // A real process: colored output over several writes, then exit 0.
+  const script = [
+    "const w = (s) => process.stdout.write(s);",
+    "w('\\x1b[1m$ node check.js\\x1b[0m\\n');",
+    "for (let i = 1; i <= 5; i++) w('step ' + i + ' of 5 \\x1b[32mok\\x1b[0m\\n');",
+    "w('all checks passed\\n');",
+  ].join(" ");
+  await start(workstation, "command", {
+    name: "real command",
+    command: process.execPath,
+    args: ["-e", script],
+    terminal: false,
+    tenant: "acme",
+  });
 }
 await seed();
+
+// A HITL receipt chain in a file (the kind a gate writes), with two tenants' entries.
+{
+  const file = path.join(tmp, "refunds.receipts.jsonl");
+  let n = 0;
+  const log = new ReceiptLog(
+    fileReceipts(file),
+    () => `rcp_${++n}`,
+    () => new Date().toISOString(),
+  );
+  const action = { tool: "issue_refund", args_digest: "sha256:5f1c0a" };
+  await log.append({ kind: "decision", approval_id: "apr_f1", action, effect: "ask", rules: ["refunds-over-25"] });
+  await log.append({ kind: "approval_requested", approval_id: "apr_f1", action, by: "agent:support" });
+  await log.append({ kind: "approval_response", approval_id: "apr_f1", action, answer: "approve", by: "slack:U01ABC" });
+  await log.append({ kind: "approval_decided", approval_id: "apr_f1", status: "approved", by: "slack:U01ABC" });
+  await log.append({ kind: "executed", approval_id: "apr_f1", action, ok: true });
+  await app.sources.add({ kind: "receipts", name: "refunds-gate", path: file });
+}
 
 // ---- control server --------------------------------------------------------------------------------------------
 const pending = new Map();
@@ -294,9 +365,14 @@ const control = createServer(async (req, res) => {
   };
   try {
     const url = new URL(req.url, "http://control");
+    if (url.pathname === "/health") return send(200, { ok: true, pid: process.pid });
     if (url.pathname === "/link") return send(200, { url: await app.signInLink() });
     if (url.pathname === "/state")
-      return send(200, { daemons: { build_box: buildBox.daemon_id, laptop: laptop.daemon_id }, gate: added.source.id });
+      return send(200, {
+        daemons: { build_box: buildBox.daemon_id, laptop: laptop.daemon_id, workstation: workstation.daemon_id },
+        gate: added.source.id,
+        evals_dir: path.join(tmp, "evals"),
+      });
     if (url.pathname === "/xss") {
       const s = await startForTest(buildBox, "agent-sdk", { name: `xss ${XSS}`, tenant: "acme" });
       return send(200, { session_id: s.id ?? s.info?.id });
@@ -322,6 +398,14 @@ const control = createServer(async (req, res) => {
       });
       return send(200, { session_id: s.id ?? s.info?.id, file });
     }
+    if (url.pathname === "/chat") {
+      // A session that waits for the operator's message, then answers and exits.
+      const s = await startForTest(buildBox, "gemini-cli", {
+        name: url.searchParams.get("name") ?? "chat",
+        tenant: "acme",
+      });
+      return send(200, { session_id: s.id ?? s.info?.id, daemon_id: buildBox.daemon_id });
+    }
     if (url.pathname === "/shell") {
       const s = await startForTest(buildBox, "command", {
         name: url.searchParams.get("name") ?? "shell",
@@ -345,6 +429,7 @@ const control = createServer(async (req, res) => {
     }
     return send(404, {});
   } catch (error) {
+    log(`control request failed: ${req.url}`, error);
     return send(500, { error: String(error?.stack ?? error) });
   }
 });

@@ -10,6 +10,7 @@ import {
 import { lazy } from "react";
 import { Authed } from "./app/Authed";
 import { NotFound } from "./app/NotFound";
+import { RouteError } from "./app/StaleBuild";
 import { DaemonDetailPage, DaemonsPage } from "./features/daemons/DaemonsPage";
 import { EvalsPage, EvalsSourcePage } from "./features/evals/EvalsPage";
 import { InboxPage } from "./features/inbox/InboxPage";
@@ -20,8 +21,9 @@ import { RunDetailPage, RunsPage } from "./features/runs/RunsPage";
 import { NewSessionPage } from "./features/sessions/NewSessionPage";
 import { SessionsPage } from "./features/sessions/SessionsPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
+import { importWithReload } from "./lib/stale-build";
 
-const SessionPage = lazy(() => import("./features/sessions/SessionPage"));
+const SessionPage = lazy(importWithReload(() => import("./features/sessions/SessionPage")));
 
 /** Search params are typed per route (DESIGN 10: typed URLs for every filter). Unknown values are dropped. */
 const str = (v: unknown): string | undefined =>
@@ -36,8 +38,12 @@ export type SessionViewName = (typeof SESSION_VIEWS)[number];
 export const RECEIPT_RANGES = ["1h", "24h", "7d", "all"] as const;
 
 function RootLayout() {
-  const path = useRouterState({ select: (s) => s.location.pathname });
-  if (path === "/login") return <Outlet />;
+  const atLogin = useRouterState({ select: (s) => s.location.pathname === "/login" });
+  const loginMatched = useRouterState({ select: (s) => s.matches.some((m) => m.routeId === "/login") });
+  // During a navigation to /login the URL changes before the matches do. Rendering the old route there would put a
+  // signed-in screen outside its providers (sign out), and rendering Authed would redirect again (a loop), so the
+  // moment in between renders nothing.
+  if (atLogin) return loginMatched ? <Outlet /> : null;
   return <Authed />;
 }
 
@@ -209,7 +215,12 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 export function makeRouter() {
-  return createRouter({ routeTree, defaultPreload: false, scrollRestoration: true });
+  return createRouter({
+    routeTree,
+    defaultPreload: false,
+    scrollRestoration: true,
+    defaultErrorComponent: ({ error }) => <RouteError error={error} />,
+  });
 }
 
 declare module "@tanstack/react-router" {

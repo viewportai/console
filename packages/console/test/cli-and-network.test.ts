@@ -86,6 +86,17 @@ describe("viewport-console CLI", () => {
     expect((await run("identity", "rotate")).code).toBe(2);
     expect((await run("doctor")).out.lines[0]).toContain(home);
     expect((await run("open", "--no-open")).out.lines[0]).toMatch(/\/login#t=/);
+    // `open` prints the single-use link; it opens a browser only for a person at a terminal, and not with --no-open.
+    const opened: string[] = [];
+    const openWith = async (interactive: boolean, ...args: string[]) => {
+      const out = io({ ...base, interactive, open: (url: string) => opened.push(url) });
+      expect(await runCli(["--home", home, "open", ...args], out)).toBe(0);
+      return out.lines[0];
+    };
+    await openWith(false);
+    await openWith(true, "--no-open");
+    expect(opened).toEqual([]);
+    expect(await openWith(true)).toBe(opened[0]);
     expect((await run("daemons", "rm", record!.daemon_id)).out.lines[0]).toBe("Removed.");
     const bad = await run("daemons", "rm", record!.daemon_id);
     expect(bad.code).toBe(1);

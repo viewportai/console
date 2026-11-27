@@ -74,26 +74,28 @@ Refunded $900 on A-1002
 gate-in-console: ok
 ```
 
-Both outputs come from real runs, and `make examples` checks them against the examples on every run. Console itself is TypeScript (a Node server, a CLI and a React web
-UI); Python apps reach it through Viewport HITL's console channel or by writing Viewport Evals results it reads.
+Both outputs come from real runs, and `make examples` checks them against the examples on every run. Console
+itself is TypeScript: a Node server, a CLI and a React web UI. Python apps reach it through Viewport HITL's console
+channel, or by writing Viewport Evals results it reads.
 
 ## Install
 
 Not yet on npm or PyPI; the first release is planned for December 2026. Until then, install from source.
 
-Console needs Node 22.13 or later for `node:sqlite`; on an older Node the CLI stops with exactly that message.
-It builds against its sibling packages from source. **The sibling repos (core, hitl, evals, daemon-ci) are
+You need Node 22.13 or later for `node:sqlite` (`.nvmrc` names the version we use; on an older Node the CLI stops
+and says so), pnpm through corepack, and [uv](https://docs.astral.sh/uv/) for the Python example.
+
+Console builds against its sibling packages from source. **The sibling repos (core, hitl, evals, daemon-ci) are
 private until the first release, when they become public alongside Console, so building from source currently
-needs read access to them.** You need Node 22.13 or newer (`.nvmrc` names the version
-we use), pnpm through corepack, and [uv](https://docs.astral.sh/uv/) for the Python example. Check out these side
-by side, each at the commit Console is tested with (the same pins as CI):
+needs read access to them.** Check out these side by side, each at the commit Console is tested with (the same pins
+as CI):
 
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
 | `core/` | viewportai/core | `821f9ab2aaed` |
 | `hitl/` | viewportai/hitl | `a5bad6c1da60` |
-| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `1bd217665ef0` |
+| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `2a0ecd011978` |
 | `evals/` | viewportai/evals | `c665a9772e44` (the web UI links `evals/viewer`) |
 
 To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
@@ -106,7 +108,7 @@ mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
 git clone git@github.com:viewportai/core.git && git -C core checkout 821f9ab2aaed
 git clone git@github.com:viewportai/hitl.git && git -C hitl checkout a5bad6c1da60
-git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 1bd217665ef0
+git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 2a0ecd011978
 git clone git@github.com:viewportai/evals.git && git -C evals checkout c665a9772e44
 
 (cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
@@ -124,9 +126,10 @@ library and client.
 
 ## Getting started in 5 minutes
 
-From `console/` after the build above. No API keys anywhere. Until they are published, run the CLIs through
-aliases (the daemon is the 0.32.0 checkout from Install; npm's `viewport-daemon` 0.31.0 is an earlier daemon with a
-different CLI):
+No API keys anywhere. Until they are published, run the CLIs through aliases. The daemon is the 0.32.0 checkout
+from Install; npm's `viewport-daemon` 0.31.0 is an earlier daemon with a different CLI.
+
+From `console/`, after the build above:
 
 ```bash
 alias viewport-console="node $PWD/packages/console/dist/cli/bin.js"
@@ -144,8 +147,9 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    #  Sign in: http://127.0.0.1:7071/login#t=...
    ```
 
-   Open the sign-in link (single use, 10 minutes; `viewport-console --home ~/vpc-try open` prints a new one). Node
-   also prints an `ExperimentalWarning` for `node:sqlite`; it is harmless. Console also registers
+   `serve` opens your browser at the sign-in link; add `--no-open` to only print it. The link is single use and
+   lasts 10 minutes, and `viewport-console --home ~/vpc-try open` prints a new one. Node also prints an
+   `ExperimentalWarning` for `node:sqlite`, which is harmless. Console also registers
    `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist (`--no-sources` turns that off). Stop
    it with Ctrl-C and delete `~/vpc-try` when you are done.
 
@@ -163,25 +167,31 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    uv run --project examples/python python examples/python/gate-in-console/main.py
    ```
 
-4. A real daemon and your own agents. Start the daemon first (a throwaway home again), then Console in the same
-   shell so it finds and pairs the daemon; a session started on the daemon appears live in Sessions:
+4. A real daemon. Start the daemon first, in a throwaway home again. Then start Console in the same shell, so it
+   finds and pairs the daemon. A session started on the daemon appears live in Sessions:
 
    ```bash
    export VIEWPORT_HOME=~/vpd-try
    viewport-daemon up
-   viewport-console serve --home ~/vpc-try          # prints "Paired this machine's daemon ..."
+   viewport-console serve --home ~/vpc-try          # opens the browser; prints "Paired this machine's daemon ..."
    # in a second shell, with the aliases and VIEWPORT_HOME set again:
    viewport-daemon start command --cwd "$PWD" -- npm --version
-   viewport-daemon start claude-code "fix the failing test"   # needs Claude Code installed and signed in
    ```
 
-   Every tool call an agent asks about lands in the Inbox. Clean up with `viewport-console --home ~/vpc-try down`,
-   `viewport-daemon down` and `rm -rf ~/vpc-try ~/vpd-try`. For a Python or TypeScript app, add a HITL source in
-   Settings (or `viewport-console sources add hitl --name refunds --reply-url <your app>/hitl/console`) and set the
-   `VIEWPORT_HITL_CONSOLE_URL` it prints once. The [docs quickstart](docs/quickstart.mdx) walks through this step
-   by step.
+   Clean up with `viewport-console --home ~/vpc-try down`, `viewport-daemon down` and `rm -rf ~/vpc-try ~/vpd-try`.
+   The [docs quickstart](docs/quickstart.mdx) walks through this step by step.
 
-`make examples` runs every example, TypeScript and Python.
+   Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code
+   installed. Sandboxed sessions need their own login: run `claude setup-token`, then `viewport-daemon claude-token`
+   and paste the token (or set `ANTHROPIC_API_KEY` for the daemon). Without one, the daemon says exactly that. Every
+   tool call an agent asks about lands in the Inbox.
+
+5. Your own app: add a HITL source in Settings, or run
+   `viewport-console sources add hitl --name refunds --reply-url <your app>/hitl/console`, and set the
+   `VIEWPORT_HITL_CONSOLE_URL` it prints once.
+
+`make examples` runs every example, TypeScript and Python. It takes about 5 minutes on a first run, while uv sets up
+the Python environment, and much less after that.
 
 ## Use cases
 
@@ -241,7 +251,7 @@ v0.1, unreleased.
 | Inbox for daemon and HITL approvals, durable outbox, receipts on per-tenant chains | Built |
 | Sources: Evals results, receipt files and HITL stores, JSONL trajectory stores | Built |
 | Local sign-in, named scoped tokens, roles and tenant scopes | Built |
-| Proxy sign-in (Tailscale, Cloudflare Access, header with a shared secret) | In review: tested against local fakes, not yet against live proxies |
+| Proxy sign-in (Tailscale, Cloudflare Access, header with a shared secret) | Built (tested against local fakes, not live proxies) |
 | Container image | Planned |
 | Postgres trajectory reader | Planned |
 | `viewport-console identity rotate` | Planned (rotation is manual in v0.1) |

@@ -43,6 +43,7 @@ import {
   loadOrCreateIdentity,
   memoryVault,
 } from "./store/identity.js";
+import { Retention } from "./store/retention.js";
 import { loadOrCreateReviewKey, type ReviewKey } from "./store/review-key.js";
 import { type SecretBox, secretBox } from "./store/secrets.js";
 import { resealPlaintext } from "./store/secrets-audit.js";
@@ -305,6 +306,8 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     await hub.start();
     await pairing.resumePending();
     await inbox.drain();
+    const retention = new Retention({ clock, sessions, cache, inbox, retention: config.retention });
+    retention.start();
     const app = createApp(services);
     let listening: Listening | undefined;
     let closed = false;
@@ -357,6 +360,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
         if (closed) return;
         closed = true;
         await listening?.close();
+        retention.stop();
         inbox.close();
         await hub.close();
         await stores.close();

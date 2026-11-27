@@ -46,6 +46,8 @@ const PRIORITY_REQUESTS = new Set<RequestType>([
   "hello",
   "ping",
 ]);
+/** How often traffic from a daemon refreshes its stored `last_seen_at`. */
+export const SEEN_SAVE_MS = 60_000;
 /** The largest full action Console fetches with `approval.get`, and the most chunks it asks for. */
 export const MAX_APPROVAL_BYTES = 8 * 1024 * 1024;
 export const MAX_APPROVAL_CHUNKS = 512;
@@ -84,6 +86,8 @@ class DaemonConnection {
   readonly waiting: (() => void)[] = [];
   /** The priority lane: answers and control never wait behind reads. */
   priorityInFlight = 0;
+  /** When `last_seen_at` was last written for this connection (epoch ms). */
+  seenSavedAt = 0;
   readonly priorityWaiting: (() => void)[] = [];
 
   constructor(
@@ -272,8 +276,21 @@ export class DaemonHub {
     return info;
   }
 
+  /**
+   * Any traffic from a daemon is proof it is there: record it as `last_seen_at`, at most once a minute, so an offline
+   * daemon shows when it was really last heard from (DESIGN 4.6).
+   */
+  #seen(connection: DaemonConnection): void {
+    const now = this.o.clock.now();
+    if (now - connection.seenSavedAt < SEEN_SAVE_MS) return;
+    connection.seenSavedAt = now;
+    if (this.o.registry.get(connection.daemonId))
+      this.o.registry.update(connection.daemonId, { last_seen_at: isoNow(this.o.clock) });
+  }
+
   async #onPush(connection: DaemonConnection, push: Push): Promise<void> {
     const daemonId = connection.daemonId;
+    this.#seen(connection);
     switch (push.type) {
       case "session.updated":
         this.applySession(daemonId, push.session);
@@ -425,7 +442,9 @@ export class DaemonHub {
           });
         }, REQUEST_TIMEOUT_MS);
       });
-      return await Promise.race([connection.transport.request(body, options), timeout]);
+      const result = await Promise.race([connection.transport.request(body, options), timeout]);
+      this.#seen(connection);
+      return result;
     } finally {
       if (timer) this.o.clock.clearTimeout(timer);
       if (priority) {
@@ -560,7 +579,9 @@ export class DaemonHub {
       peer_id: record.peer_id,
       targets: { direct: record.direct_url, relay: record.relay_url },
       paired_at: record.paired_at,
-      last_seen_at: record.last_seen_at,
+      // Online means heard from now; offline shows the last time anything arrived.
+      last_seen_at: this.isOnline(record.daemon_id) ? isoNow(this.o.clock) : record.last_seen_at,
+      online: this.isOnline(record.daemon_id),
       protocol: record.protocol,
       version: record.version,
       child_isolation: record.child_isolation,

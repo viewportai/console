@@ -30,6 +30,7 @@ runCli(process.argv.slice(2), {
   env: process.env,
   cwd: process.cwd(),
   open: openUrl,
+  interactive: process.stdin.isTTY === true,
   untilSignal,
 }).then(
   (code) => process.exit(code),

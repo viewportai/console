@@ -822,7 +822,13 @@ const WEB_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-/** The built web UI (`dist/web`), with SPA fallback to `index.html`. */
+/**
+ * The built web UI (`dist/web`). Only extensionless routes fall back to `index.html` (the SPA's client routes). A
+ * request for a file, anything under `/assets/` or any path whose last segment has an extension, that matches no file
+ * is a plain 404: after a rebuild the old chunk names are gone, and answering them with HTML would break the page
+ * with a module error instead of letting a reload fetch the new ones. Hashed assets are immutable; `index.html` is
+ * `no-cache`, so a reload always learns the current chunk names.
+ */
 function serveWeb(s: ConsoleServices, urlPath: string): Response {
   const root = s.webRoot;
   if (!root)
@@ -830,17 +836,41 @@ function serveWeb(s: ConsoleServices, urlPath: string): Response {
       status: 404,
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
-  const rel = decodeURIComponent(urlPath).replace(/^\/+/, "");
-  let file = path.join(root, rel);
+  let rel: string;
+  try {
+    rel = decodeURIComponent(urlPath).replace(/^\/+/, "");
+  } catch {
+    return notFound();
+  }
+  const segments = rel.split("/");
+  // Dot segments (`.env`, `..`) are never routes and never served.
+  if (segments.some((seg) => seg.startsWith("."))) return notFound();
+  const wantsFile = segments[0] === "assets" || path.extname(segments.at(-1) ?? "") !== "";
+  const file = path.join(root, rel);
   const inside = path.relative(root, file);
-  if (inside.startsWith("..") || path.isAbsolute(inside) || rel.split("/").some((seg) => seg.startsWith(".")))
-    file = path.join(root, "index.html");
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) file = path.join(root, "index.html");
-  const type = WEB_TYPES[path.extname(file)] ?? "application/octet-stream";
-  return new Response(fs.readFileSync(file), {
+  const safe = !inside.startsWith("..") && !path.isAbsolute(inside);
+  if (safe && rel !== "" && fs.existsSync(file) && fs.statSync(file).isFile()) {
+    return new Response(fs.readFileSync(file), {
+      headers: {
+        "content-type": WEB_TYPES[path.extname(file)] ?? "application/octet-stream",
+        "cache-control": segments[0] === "assets" ? "public, max-age=31536000, immutable" : "no-cache",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+  if (wantsFile) return notFound();
+  return new Response(fs.readFileSync(path.join(root, "index.html")), {
+    headers: { "content-type": WEB_TYPES[".html"] ?? "text/html; charset=utf-8", "cache-control": "no-cache" },
+  });
+}
+
+function notFound(): Response {
+  return new Response("Not found.", {
+    status: 404,
     headers: {
-      "content-type": type,
-      "cache-control": file.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable",
+      "content-type": "text/plain; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
     },
   });
 }
