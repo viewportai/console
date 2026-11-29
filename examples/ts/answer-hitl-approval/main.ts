@@ -35,8 +35,9 @@ try {
     {
       channels: [consoleChannel()],
       receipts: path.join(workdir, "gate-receipts.jsonl"),
-      // Runs before args are stored or delivered; digests still cover the real args.
-      redact: (args) => ({ ...(args as Record<string, unknown>), card: "****" }),
+      // Runs before args are stored or delivered; digests still cover the real args. A `[redacted]` marker lets every
+      // card say which value is hidden.
+      redact: (args) => ({ ...(args as Record<string, unknown>), card: "[redacted]" }),
     },
   );
   const issueRefund = gate.tool({
@@ -71,10 +72,11 @@ try {
       JSON.stringify(item.action.args),
       `(${item.reason?.text})`,
     );
-    console.log("Redacted by the gate:", item.redacted, "| edit offered:", item.can_edit);
-    assert.equal((item.action.args as { card: string }).card, "****");
+    console.log("Hidden by the", item.hidden_by, item.hidden, "| edit offered:", item.can_edit);
+    assert.deepEqual(item.hidden, { count: 1, paths: ["card"] });
     assert.equal(item.can_edit, false);
-    console.log("Answer:", (await item.approve()).outcome);
+    // Approving without seeing a value is an explicit choice: without acknowledgeHidden, Console refuses (409).
+    console.log("Answer:", (await item.approve({ acknowledgeHidden: true })).outcome);
     break;
   }
   console.log("Tool result:", await refund);

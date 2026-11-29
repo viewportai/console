@@ -129,7 +129,11 @@ export interface Me {
 
 /** An inbox item with its answers bound: the client fills `digest` from the item, callers never pass it. */
 export interface ClientInboxItem extends InboxItem {
-  approve(options?: { reason?: string; editedArgs?: unknown }): Promise<AnswerResult>;
+  /**
+   * `acknowledgeHidden`: the approver accepts that some values were hidden from them (`hidden.count > 0`); Console
+   * refuses such an approval without it (409 `console.not_answerable`, `details.blocked: "hidden_unacknowledged"`).
+   */
+  approve(options?: { reason?: string; editedArgs?: unknown; acknowledgeHidden?: boolean }): Promise<AnswerResult>;
   deny(options?: { reason?: string; message?: string }): Promise<AnswerResult>;
 }
 
@@ -444,6 +448,7 @@ export class ConsoleClient {
           digest: item.digest,
           ...(o.reason !== undefined ? { reason: o.reason } : {}),
           ...(o.editedArgs !== undefined ? { edited_args: o.editedArgs } : {}),
+          ...(o.acknowledgeHidden ? { acknowledge_hidden: true } : {}),
         }),
       deny: (o = {}) =>
         this.inbox.answer(item.key, {
@@ -488,7 +493,14 @@ export class ConsoleClient {
       )[0],
     answer: (
       key: string,
-      input: { answer: "approve" | "deny"; digest: string; reason?: string; message?: string; edited_args?: unknown },
+      input: {
+        answer: "approve" | "deny";
+        digest: string;
+        reason?: string;
+        message?: string;
+        edited_args?: unknown;
+        acknowledge_hidden?: boolean;
+      },
     ) => this.request<AnswerResult>("POST", `/api/v1/inbox/${enc(key)}/answer`, { body: input }),
     /** Every pending item now, then each new one as it arrives (live). Ends when `signal` aborts. */
     watch: (options: { tenant?: string; signal?: AbortSignal } = {}): AsyncIterable<ClientInboxItem> => {

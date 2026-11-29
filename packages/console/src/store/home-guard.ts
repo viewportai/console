@@ -60,6 +60,7 @@ export function unprotectedHomeMessage(home: string, verified = false): string {
 export class HomeGuard {
   #daemon: boolean | undefined;
   #local = new Set<string>();
+  #roots: string[] = [];
   #listeners = new Set<(coverage: HomeCoverage) => void>();
 
   constructor(
@@ -99,10 +100,16 @@ export class HomeGuard {
     if (roots === undefined) return { coverage: this.coverage(), verified: false };
     const home = this.home;
     const before = this.coverage();
+    this.#roots = roots;
     this.#daemon = roots.some((root) => insideRoot(home, root));
     const after = this.coverage();
     if (after !== before) for (const listener of this.#listeners) listener(after);
     return { coverage: after, verified: true };
+  }
+
+  /** The read-deny roots the local daemon listed last (`hello.isolation`), for the source checks. */
+  isolationRoots(): readonly string[] {
+    return this.#roots;
   }
 
   /** Remember a daemon id as this machine's daemon (paired locally, or named by its daemon.json). */

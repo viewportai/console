@@ -83,7 +83,7 @@ export class ReceiptSources {
     if (sourceId === CONSOLE_CHAIN) return { store: this.chain.store };
     const source = this.sources.require(sourceId, ["receipts", "hitl_store"]);
     if (source.kind === "receipts" && typeof source.config.path === "string")
-      return { store: fileReceipts(source.config.path), source };
+      return { store: fileReceipts(this.sources.root(source)), source };
     const hitl = await this.stores.get(source);
     if (!hitl.receipts)
       throw new ConsoleError(

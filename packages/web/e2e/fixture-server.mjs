@@ -185,7 +185,18 @@ const writer = {
       exit(0),
     ]).start({ ...spec, prompt: undefined }, io),
 };
-const laptop = await pairDaemon("laptop", [runners.write(), writer], { isolation: "home" });
+// A runner that asks to run Bash with exactly the args in its prompt (JSON): how a test puts a chosen payload in front
+// of an approver.
+const asker = {
+  name: "e2e-bash",
+  probe: () => fakeRunner("e2e-bash", []).probe(),
+  start: (spec, io) =>
+    fakeRunner("e2e-bash", [callTool("Bash", JSON.parse(spec.prompt ?? "{}"), { approval: true }), exit(0)]).start(
+      { ...spec, prompt: undefined },
+      io,
+    ),
+};
+const laptop = await pairDaemon("laptop", [runners.write(), writer, asker], { isolation: "home" });
 // A daemon with the real command runner (no fake shadows it): its sessions are real child processes with real
 // terminal output, the way an operator's `viewport-daemon` runs them.
 // Like a daemon an operator starts, it passes PATH to its children (`sh -c` from "Run through a shell" needs it).
@@ -397,6 +408,15 @@ const control = createServer(async (req, res) => {
       const paired = await pairDaemon(url.searchParams.get("name") ?? "re-pair", [runners.write()]);
       const { link } = await paired.daemon.offer({ role: "viewer" });
       return send(200, { link, fragment: link.split("#")[1] });
+    }
+    if (url.pathname === "/ask") {
+      // A daemon approval for Bash with the given args (JSON in ?args=).
+      const s = await startForTest(laptop, "e2e-bash", {
+        name: url.searchParams.get("name") ?? "ask",
+        prompt: url.searchParams.get("args") ?? "{}",
+        tenant: "acme",
+      });
+      return send(200, { session_id: s.id ?? s.info?.id });
     }
     if (url.pathname === "/agent") {
       // A fresh approval on the laptop daemon, with a unique path the test can find.

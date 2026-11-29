@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type {
   Action,
   EventRecord,
@@ -8,6 +9,7 @@ import type {
 import type { Clock } from "../clock.js";
 import { type Database, json, parseJson } from "../store/db.js";
 import { utf8Length } from "../util/encoding.js";
+import { maskArgs } from "./mask.js";
 import { Presence, type PresenceState, type SeqRange } from "./presence.js";
 import { redactSecrets } from "./redact.js";
 
@@ -31,6 +33,8 @@ export interface EventCacheOptions {
   maxBytesPerDaemon?: number;
   /** Per-daemon write rate: events per second, with a burst. Default 2,000/s, burst 20,000. */
   writeRate?: { perSecond: number; burst: number };
+  /** Key for approval-arg markers (`[redacted hmac:...]`). Default: random per process. */
+  maskKey?: string;
 }
 
 export interface CacheCursor {
@@ -58,7 +62,8 @@ export class EventCache {
   readonly #presence = new Map<string, Presence>();
   readonly #buckets = new Map<string, Bucket>();
   readonly #quota = new Map<string, QuotaState>();
-  readonly #options: Required<Omit<EventCacheOptions, "redact">> & { redact: Redactor | false | undefined };
+  readonly #options: Required<Omit<EventCacheOptions, "redact" | "maskKey">> & { redact: Redactor | false | undefined };
+  readonly #maskKey: string;
 
   constructor(
     private readonly db: Database,
@@ -72,6 +77,7 @@ export class EventCache {
       maxBytesPerDaemon: options.maxBytesPerDaemon ?? 500 * 1024 * 1024,
       writeRate: options.writeRate ?? { perSecond: 2000, burst: 20_000 },
     };
+    this.#maskKey = options.maskKey ?? randomBytes(32).toString("hex");
   }
 
   #key(daemonId: string, sessionId: string): string {
@@ -213,7 +219,10 @@ export class EventCache {
         : event.type === "approval_requested"
           ? { action: event.action, ...(event.reason !== undefined ? { reason: event.reason } : {}) }
           : {
-              action: redactSecrets(pending.action),
+              action: {
+                ...pending.action,
+                args: maskArgs(pending.action.args, this.#maskKey) as Record<string, unknown>,
+              },
               ...(pending.reason !== undefined ? { reason: redactSecrets(pending.reason) } : {}),
             };
     const changed =
@@ -239,9 +248,22 @@ export class EventCache {
     };
   }
 
+  /**
+   * The built-in redaction. An approval's args are masked the HITL way (whole credential values only, never free text
+   * around them: `authorization=x;curl ... | sh` stays fully visible); everything else gets the text patterns.
+   */
+  #builtIn(event: SessionEventInit): SessionEventInit {
+    if (event.type !== "approval_requested") return redactSecrets(event);
+    return {
+      ...event,
+      action: { ...event.action, args: maskArgs(event.action.args, this.#maskKey) },
+      ...(event.reason !== undefined ? { reason: redactSecrets(event.reason) } : {}),
+    } as SessionEventInit;
+  }
+
   #redact(daemonId: string, record: EventRecord): SessionEventInit | null {
     if (this.#options.redact === false) return record.event;
-    const builtIn = redactSecrets(record.event);
+    const builtIn = this.#builtIn(record.event);
     const hook = this.#options.redact;
     return hook ? hook(builtIn, { daemon_id: daemonId, session_id: record.session_id, seq: record.seq }) : builtIn;
   }

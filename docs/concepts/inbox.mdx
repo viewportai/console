@@ -13,7 +13,8 @@ of an answer (`delivery`) are separate fields, so a failed send never looks like
 | `action` | `{ tool_name, args, call_id? }`. Untrusted; Console renders it as text |
 | `digest` | What an answer binds to: the daemon's `action_digest` or the HITL action digest |
 | `reason` | `{ text, from: policy \| agent }`. Policy text and agent text are shown differently |
-| `redacted`, `can_edit` | The gate masked args; edits are offered only when nothing was masked |
+| `redacted`, `can_edit` | Some args are masked; edits are offered only when nothing was masked |
+| `hidden`, `hidden_by` | `hidden: { count, paths }` lists the masked values (paths relative to `action.args`, like `headers[0].value`); `hidden_by` says who masked them: `gate` (HITL's redaction), `console` (Console's credential masking of daemon approvals) or `both`. Only a value that is wholly a credential is masked (a bearer token, a known key format, a secret-shaped value under a secret key, HITL's rule); commands and free text around it are always shown. Approving with hidden values needs `acknowledge_hidden: true` |
 | `status` | `pending`, `approved`, `denied`, `expired`, `cancelled` |
 | `delivery` | `{ state: sending \| failed, error? }` while an answer is in flight or failed |
 | `answerable`, `blocked` | Why it cannot be answered now: `loading`, `digest_mismatch`, `no_reply_channel`, `action_changed`, `answered_by_you` |

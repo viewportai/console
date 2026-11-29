@@ -216,3 +216,23 @@ describe("signed-in state and re-pairing through the client", () => {
     expect(replaced.warnings.join(" ")).toMatch(/role changed from controller to viewer/);
   });
 });
+
+describe("approving with hidden values", () => {
+  it("sends acknowledge_hidden only when asked, and never on deny", async () => {
+    const bodies: unknown[] = [];
+    const fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify({ outcome: "decided" }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const client = new ConsoleClient({ url: "http://127.0.0.1:7071", token: "vcs_x", fetch });
+    const item = client.inbox.bind({ key: "k", digest: "sha256:d" } as never);
+    await item.approve({ acknowledgeHidden: true });
+    await item.approve();
+    await item.deny();
+    expect(bodies).toEqual([
+      { answer: "approve", digest: "sha256:d", acknowledge_hidden: true },
+      { answer: "approve", digest: "sha256:d" },
+      { answer: "deny", digest: "sha256:d" },
+    ]);
+  });
+});

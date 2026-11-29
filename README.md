@@ -149,9 +149,9 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    The first line shows the port it picked. `serve` signs you in by opening your browser with a single-use link that
    lasts 10 minutes. With `--no-open` it prints the link instead (`Sign in: http://127.0.0.1:53817/login#t=...`).
    For another link later, run `viewport-console open` in a shell with the same export (add `--no-open` for a link
-   to paste elsewhere). Node also prints an `ExperimentalWarning` for `node:sqlite`, which is harmless. Console also
-   registers `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist (`--no-sources` turns that
-   off). Stop it with Ctrl-C when you are done, then `rm -rf ~/vpc-try`.
+   to paste elsewhere). Node also prints an `ExperimentalWarning` for `node:sqlite`, which is harmless. Sources
+   (Evals results, receipts, agent runs) are added only explicitly, with `viewport-console sources add`. Stop it with
+   Ctrl-C when you are done, then `rm -rf ~/vpc-try`.
 
    Why the export and not `--home`: a daemon hides Console's home from its agents only where it knows to look,
    `~/.viewport/console` or `$VIEWPORT_CONSOLE_HOME`, so exporting it before starting both keeps agents from

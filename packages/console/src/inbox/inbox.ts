@@ -8,6 +8,7 @@ import {
 } from "@viewportai/hitl/crypto";
 import { type Principal, requireOnDaemon, requireScope, requireTenant, tenantScope } from "../auth/principal.js";
 import type { EventCache } from "../cache/event-cache.js";
+import { hiddenOf } from "../cache/mask.js";
 import { backoff, type Clock, type ClockTimer, isoAt, isoNow } from "../clock.js";
 import type { DaemonHub } from "../daemons/hub.js";
 import type { DaemonRegistry } from "../daemons/registry.js";
@@ -202,6 +203,7 @@ export class Inbox {
   }
 
   #save(stored: Stored, emit = true): void {
+    stored.item = withHidden(stored.item);
     const { item } = stored;
     const now = isoNow(this.o.clock);
     this.o.db.run(
@@ -252,7 +254,8 @@ export class Inbox {
     );
   }
 
-  #forPrincipal(item: InboxItem, principal: Principal): InboxItem {
+  #forPrincipal(stored: InboxItem, principal: Principal): InboxItem {
+    const item = withHidden(stored);
     if (item.status !== "pending" || !this.#answeredSibling(item, principal)) return item;
     return {
       ...item,
@@ -424,6 +427,7 @@ export class Inbox {
       digest: pending.action_digest,
       // Args arrive already through the redactor; the digest is the daemon's over the real action.
       redacted: (pending as { redacted?: boolean }).redacted === true,
+      hidden: { count: 0, paths: [] }, // located on save (withHidden)
       ...(pending.reason ? { reason: { text: pending.reason, from: "agent" as const } } : {}),
       tenant: session.tenant ?? null,
       session: { daemon_id: daemonId, session_id: session.id, ...(session.name ? { name: session.name } : {}) },
@@ -548,7 +552,7 @@ export class Inbox {
   upsertHitl(source: HitlTarget, request: HitlApprovalRequest): InboxItem {
     const key = hitlKey(source.id, request.approval_id, request.approver);
     const existing = this.#load(key);
-    if (existing) return existing.item;
+    if (existing) return withHidden(existing.item);
     const redacted = request.redacted === true;
     const item: InboxItem = {
       key,
@@ -559,6 +563,7 @@ export class Inbox {
       args_digest: request.args_digest,
       digest: request.digest,
       redacted,
+      hidden: { count: 0, paths: [] }, // located on save (withHidden)
       ...(request.reason ? { reason: { text: request.reason, from: "policy" as const } } : {}),
       tenant: request.tenant,
       ...(request.requester ? { actor: request.requester } : {}),
@@ -576,8 +581,9 @@ export class Inbox {
         ? { blocked: { code: "no_reply_channel" as const, message: `Answer in ${source.name}: it has no reply URL.` } }
         : {}),
     };
-    this.#save({ item, internal: {} });
-    return item;
+    const stored: Stored = { item, internal: {} };
+    this.#save(stored);
+    return stored.item;
   }
 
   /** `approval.decided` from the gate: every item of that approval (one per approver) takes the final status. */
@@ -760,6 +766,15 @@ export class Inbox {
       throw new ConsoleError("console.not_answerable", item.blocked?.message ?? "This item cannot be answered now.", {
         details: { blocked: item.blocked?.code },
       });
+    // Approving what you cannot fully see needs an explicit acknowledgement (DESIGN 6.2): masked values are shown as
+    // markers, never in plaintext, so the approver must accept approving without them.
+    const view = withHidden(item);
+    if (input.answer === "approve" && view.hidden.count > 0 && input.acknowledge_hidden !== true)
+      throw new ConsoleError(
+        "console.not_answerable",
+        `${view.hidden.count} ${view.hidden.count === 1 ? "value is" : "values are"} hidden (${view.hidden.paths.slice(0, 5).join(", ")}). Approve with acknowledge_hidden: true to approve without seeing ${view.hidden.count === 1 ? "it" : "them"}.`,
+        { details: { blocked: "hidden_unacknowledged", hidden: view.hidden, hidden_by: view.hidden_by } },
+      );
     for (const [name, text] of [
       ["reason", input.reason],
       ["message", input.message],
@@ -1270,4 +1285,18 @@ export class Inbox {
     if (this.#sweep) this.o.clock.clearTimeout(this.#sweep);
     this.#sweep = undefined;
   }
+}
+
+/**
+ * An item with its hidden values located (DESIGN 6.2). Daemon items are masked by Console; HITL items by the gate. A
+ * redaction that left no marker (a hook that dropped or rewrote the args) hides the args as a whole.
+ */
+function withHidden(item: InboxItem): InboxItem {
+  const { hidden, hidden_by } = hiddenOf(
+    item.action.args,
+    item.source.kind === "hitl" ? "gate" : "console",
+    item.redacted === true,
+  );
+  const { hidden_by: _old, ...rest } = item;
+  return { ...rest, redacted: hidden.count > 0, hidden, ...(hidden_by ? { hidden_by } : {}) };
 }

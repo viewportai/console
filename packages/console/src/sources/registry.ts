@@ -68,26 +68,65 @@ export function redactDsn(dsn: string): string {
 }
 const secretContext = (id: string) => `viewport.console/v1 source_secret ${id}`;
 
-function realDir(dir: string, what: string): string {
-  let real: string;
+/** A path by its real path when it exists, else as resolved. */
+function realOrResolved(p: string): string {
   try {
-    real = fs.realpathSync(path.resolve(dir));
+    return fs.realpathSync(p);
   } catch {
-    throw new ConsoleError("console.invalid_request", `${what} ${dir} does not exist.`);
+    return path.resolve(p);
   }
-  if (!fs.statSync(real).isDirectory())
-    throw new ConsoleError("console.invalid_request", `${what} ${dir} is not a directory.`);
-  return real;
 }
 
-function realFile(file: string, what: string): string {
-  let real: string;
-  try {
-    real = fs.realpathSync(path.resolve(file));
-  } catch {
-    throw new ConsoleError("console.invalid_request", `${what} ${file} does not exist.`);
+const inside = (child: string, root: string) => {
+  const rel = path.relative(root, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+/**
+ * Where a source may not point (DESIGN 11 row 1): inside, or a parent of, a directory that holds keys. A symlink
+ * planted by an agent (which needs no read access to its target) must never make Console serve its own home, the
+ * daemon's home or the viewer's key store.
+ */
+export function protectedOverlap(real: string, roots: readonly string[]): string | undefined {
+  for (const root of roots) {
+    const r = realOrResolved(root);
+    if (inside(real, r) || inside(r, real)) return r;
   }
-  if (!fs.statSync(real).isFile()) throw new ConsoleError("console.invalid_request", `${what} ${file} is not a file.`);
+  return undefined;
+}
+
+/**
+ * A source root as given at registration: not a symlink itself (lstat), existing, of the right type, by its real
+ * path, and clear of every protected root.
+ */
+function checkedRoot(given: string, what: string, type: "dir" | "file", protectedRoots: readonly string[]): string {
+  const resolved = path.resolve(given);
+  let link: fs.Stats;
+  try {
+    link = fs.lstatSync(resolved);
+  } catch {
+    throw new ConsoleError("console.invalid_request", `${what} ${given} does not exist.`);
+  }
+  if (link.isSymbolicLink())
+    throw new ConsoleError(
+      "console.invalid_request",
+      `${what} ${given} is a symbolic link. Register the directory or file itself, not a link to it.`,
+      { details: { reason: "source_symlink" } },
+    );
+  const real = fs.realpathSync(resolved);
+  const stat = fs.statSync(real);
+  if (type === "dir" ? !stat.isDirectory() : !stat.isFile())
+    throw new ConsoleError(
+      "console.invalid_request",
+      `${what} ${given} is not a ${type === "dir" ? "directory" : "file"}.`,
+    );
+  const hit = protectedOverlap(real, protectedRoots);
+  if (hit)
+    throw new ConsoleError(
+      "console.invalid_request",
+      `${what} ${given} overlaps ${hit}, which holds keys; Console never serves it.`,
+      { details: { reason: "source_protected", protected: hit } },
+    );
   return real;
 }
 
@@ -145,7 +184,40 @@ export class SourceRegistry implements HitlSourceLookup {
     private readonly reviewKey: () => Promise<ReviewKey>,
     /** Name resolution for the reply URL check (tests). */
     private readonly lookup?: Lookup,
+    /** Directories no source may overlap: Console's home, the daemon's, the viewer's, the local daemon's deny roots. */
+    private readonly protectedRoots: () => readonly string[] = () => [],
   ) {}
+
+  #protected(): readonly string[] {
+    return this.protectedRoots();
+  }
+
+  /**
+   * A file source's root, checked on every read: still not a symlink, still the same real path it was registered at
+   * (no component swapped for a link since), and still clear of every protected root. DSN stores have no root.
+   */
+  root(source: SourceRecord): string {
+    const stored =
+      source.kind === "evals" || source.kind === "trajectories"
+        ? source.config.dir
+        : (source.config.path ?? (source.config.sealed_dsn === true ? undefined : source.config.store));
+    if (typeof stored !== "string") throw new ConsoleError("console.not_found", "This source has no file root.");
+    const refuse = (why: string) =>
+      new ConsoleError("console.forbidden", `Source ${source.name}: ${why}. Console does not read it.`, {
+        details: { reason: "source_root_changed", source_id: source.id },
+      });
+    let link: fs.Stats;
+    try {
+      link = fs.lstatSync(stored);
+    } catch {
+      throw new ConsoleError("console.source_unreachable", `Source ${source.name}: ${stored} is gone.`);
+    }
+    if (link.isSymbolicLink()) throw refuse(`${stored} is now a symbolic link`);
+    if (realOrResolved(stored) !== stored) throw refuse(`${stored} now resolves elsewhere`);
+    const hit = protectedOverlap(stored, this.#protected());
+    if (hit) throw refuse(`${stored} overlaps ${hit}, which holds keys`);
+    return stored;
+  }
 
   list(kind?: SourceKind): SourceRecord[] {
     const rows = kind
@@ -230,13 +302,15 @@ export class SourceRegistry implements HitlSourceLookup {
     switch (input.kind) {
       case "evals": {
         if (typeof input.dir !== "string") throw new ConsoleError("console.invalid_request", "evals needs dir.");
-        const dir = realDir(input.dir, "Results directory");
+        const dir = checkedRoot(input.dir, "Results directory", "dir", this.#protected());
         return { name: input.name ?? defaultEvalsName(dir), config: { dir } };
       }
       case "receipts": {
         if (input.store !== undefined) {
           // A HITL SQLite file or Postgres DSN, read through HITL's read-only store (DESIGN 6.1), per-tenant chains (DESIGN 6.1).
-          const store = isDsn(input.store) ? input.store : realFile(input.store, "Receipt store");
+          const store = isDsn(input.store)
+            ? input.store
+            : checkedRoot(input.store, "Receipt store", "file", this.#protected());
           if (input.anchor !== undefined && !/^sha256:[0-9a-f]{64}$/.test(input.anchor))
             throw new ConsoleError("console.invalid_request", "anchor is sha256:<64 hex>.");
           return {
@@ -245,7 +319,7 @@ export class SourceRegistry implements HitlSourceLookup {
           };
         }
         if (typeof input.path !== "string") throw new ConsoleError("console.invalid_request", "receipts needs path.");
-        const file = realFile(input.path, "Receipts file");
+        const file = checkedRoot(input.path, "Receipts file", "file", this.#protected());
         if (input.anchor !== undefined && !/^sha256:[0-9a-f]{64}$/.test(input.anchor))
           throw new ConsoleError("console.invalid_request", "anchor is sha256:<64 hex>.");
         return {
@@ -277,7 +351,9 @@ export class SourceRegistry implements HitlSourceLookup {
           throw new ConsoleError("console.invalid_request", "dsn is a postgres:// or postgresql:// URL.");
         return {
           name: input.name ?? (input.path ? path.basename(input.path) : "hitl"),
-          config: input.dsn ? { dsn: input.dsn } : { path: realFile(input.path!, "HITL store") },
+          config: input.dsn
+            ? { dsn: input.dsn }
+            : { path: checkedRoot(input.path!, "HITL store", "file", this.#protected()) },
         };
       }
       case "trajectories": {
@@ -288,7 +364,7 @@ export class SourceRegistry implements HitlSourceLookup {
           );
         if (typeof input.dir !== "string")
           throw new ConsoleError("console.invalid_request", "trajectories needs dir or dsn.");
-        const dir = realDir(input.dir, "Trajectory directory");
+        const dir = checkedRoot(input.dir, "Trajectory directory", "dir", this.#protected());
         return { name: input.name ?? path.basename(dir), config: { dir } };
       }
     }
@@ -324,7 +400,7 @@ export class SourceRegistry implements HitlSourceLookup {
       const row = this.db.get<Row>("SELECT * FROM sources WHERE id = ?", source.id);
       return this.box.open(row!.secret!, secretContext(source.id));
     }
-    return String(source.config.path ?? source.config.store);
+    return this.root(source);
   }
 
   async hitl(sourceId: string): Promise<HitlTarget | undefined> {

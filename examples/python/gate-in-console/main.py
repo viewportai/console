@@ -73,7 +73,7 @@ async def approve_in_console(base: str) -> None:
 
 def start_console() -> tuple[subprocess.Popen[str], str]:
     """`viewport-console serve` on a free port; returns the process and the URL it prints first."""
-    serve = ["serve", "--port", "0", "--no-pair", "--no-sources", "--no-open"]
+    serve = ["serve", "--port", "0", "--no-pair", "--no-open"]
     command = ["node", "--no-warnings", str(CLI), *serve]
     server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
     assert server.stdout is not None

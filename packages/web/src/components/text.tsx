@@ -35,8 +35,25 @@ const LINE_LIMIT = 400;
 
 /** A HITL redaction placeholder (`[redacted]`, `[redacted sha256:<hex>]`, `[redacted hmac:<hex>]`): never shown as if it were the value. */
 export const REDACTED = /^\[redacted( [a-z0-9]+:[0-9a-f]{6,128})?\]$/;
+const REDACTED_ANYWHERE = /\[redacted(?: [a-z0-9]+:[0-9a-f]{6,128})?\]/g;
 
-function Line({ line, redacted }: { line: JsonLine; redacted: boolean }) {
+/**
+ * A string split into its text and the redaction placeholders inside it. A redactor can blank part of a string
+ * (`authorization=[redacted]`): the placeholder is flagged even then, so nobody reads the rest as the whole value.
+ */
+export function redactionSegments(text: string): { text: string; redacted: boolean }[] {
+  const out: { text: string; redacted: boolean }[] = [];
+  let at = 0;
+  for (const m of text.matchAll(REDACTED_ANYWHERE)) {
+    if (m.index > at) out.push({ text: text.slice(at, m.index), redacted: false });
+    out.push({ text: m[0], redacted: true });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length || out.length === 0) out.push({ text: text.slice(at), redacted: false });
+  return out;
+}
+
+function Line({ line, redacted, redactedTitle }: { line: JsonLine; redacted: boolean; redactedTitle: string }) {
   return (
     <>
       {line.map((tok, i) => {
@@ -50,10 +67,31 @@ function Line({ line, redacted }: { line: JsonLine; redacted: boolean }) {
           );
         if (tok.t === "s" && redacted && REDACTED.test(tok.v))
           return (
-            <span key={key} className="redacted" data-redacted title="Redacted by the gate before it reached Console">
+            <span key={key} className="redacted" data-redacted title={redactedTitle}>
               {tok.v}
             </span>
           );
+        if (tok.t === "s" && redacted && redactionSegments(tok.v).some((p) => p.redacted)) {
+          // Part of the string is hidden: the visible text stays a string, each placeholder is flagged.
+          const inner = quote(tok.v).slice(1, -1);
+          return (
+            <span key={key} className="s" data-partly-redacted>
+              &quot;
+              {redactionSegments(inner).map((p, j) =>
+                p.redacted ? (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
+                  <span key={j} className="redacted" data-redacted title={redactedTitle}>
+                    {p.text}
+                  </span>
+                ) : (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
+                  <Visible key={j} text={p.text} />
+                ),
+              )}
+              &quot;
+            </span>
+          );
+        }
         if (tok.t === "s")
           return (
             <span key={key} className="s">
@@ -80,10 +118,13 @@ export function JsonView({
   wrap = true,
   limit = LINE_LIMIT,
   redacted = false,
+  redactedTitle = "Redacted by the gate before it reached Console",
 }: {
   value: unknown;
   /** The source says it redacted these values: only then does a placeholder render as redacted. */
   redacted?: boolean;
+  /** What a placeholder's tooltip says hid it. */
+  redactedTitle?: string;
   className?: string;
   wrap?: boolean;
   limit?: number;
@@ -97,7 +138,7 @@ export function JsonView({
         {shown.map((line, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
           <div key={i}>
-            <Line line={line} redacted={redacted} />
+            <Line line={line} redacted={redacted} redactedTitle={redactedTitle} />
           </div>
         ))}
       </pre>

@@ -61,7 +61,10 @@ describe("approval reasons, rebuilt approvals and dropped events", () => {
     const expires = "2099-01-01T00:00:00.000Z";
     const approval = (i: number) => ({
       approval_id: `apr_000000000000000000000000${String(i).padStart(2, "0")}`,
-      action: { tool_name: i === 9 ? "drop" : "Bash", args: { command: `curl -H 'Authorization: ${SECRET}' ${i}` } },
+      action: {
+        tool_name: i === 9 ? "drop" : "Bash",
+        args: { command: `curl -H "Authorization: $AUTH" ${i}`, authorization: SECRET },
+      },
       action_digest: `sha256:${String(i).repeat(64).slice(0, 64)}`,
       reason: `uses ${SECRET}`,
       requested_at: at,

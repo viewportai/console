@@ -24,7 +24,19 @@ import { hasBidi } from "../../lib/visible";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { type ConversationRow, foldConversation } from "../sessions/model";
-import { allowedAnswers, answerBlock, newestCopy, nextAfter, personLabel, restrictionNote, upsertItem } from "./model";
+import {
+  allowedAnswers,
+  answerBlock,
+  approveReady,
+  hiddenAcknowledgement,
+  hiddenNotice,
+  hiddenOf,
+  newestCopy,
+  nextAfter,
+  personLabel,
+  restrictionNote,
+  upsertItem,
+} from "./model";
 
 type Armed = "approve" | "deny" | null;
 type Outcome = { result: AnswerResult } | { error: unknown };
@@ -69,6 +81,10 @@ export function InboxDetail({
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [editing, setEditing] = useState(false);
   const [andNext, setAndNext] = useState(() => readFlag(APPROVE_AND_NEXT, true));
+  // Hidden values: Approve needs the approver's explicit acknowledgement (every path: button, keyboard, edit).
+  const [ackHidden, setAckHidden] = useState(false);
+  const [hiddenRefusal, setHiddenRefusal] = useState<unknown>(undefined);
+  const ackRef = useRef<HTMLInputElement>(null);
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   // Arming an answer moves focus to its button, so Enter (on the button, or anywhere) does what the screen says.
   const approveRef = useRef<HTMLButtonElement>(null);
@@ -91,10 +107,16 @@ export function InboxDetail({
   const answerable = !!item && !block && !expired && !busy;
   const allowed = item ? allowedAnswers(item) : [];
   const mayApprove = allowed.includes("approve");
+  const hidden = hiddenOf(item, hiddenRefusal);
+  const ready = approveReady(hidden, ackHidden);
   const mayDeny = allowed.includes("deny");
 
   const send = async (answer: "approve" | "deny", editedArgs?: unknown) => {
     if (!item || !answerable || !allowed.includes(answer)) return;
+    if (answer === "approve" && !ready) {
+      ackRef.current?.focus();
+      return;
+    }
     setBusy(true);
     setOutcome(null);
     const orderBefore = [...order];
@@ -105,6 +127,7 @@ export function InboxDetail({
           ? await bound.approve({
               ...(reason.trim() ? { reason: reason.trim() } : {}),
               ...(editedArgs !== undefined ? { editedArgs } : {}),
+              ...(hidden.count > 0 && ackHidden ? { acknowledgeHidden: true } : {}),
             })
           : await bound.deny({
               ...(reason.trim() ? { reason: reason.trim() } : {}),
@@ -130,6 +153,15 @@ export function InboxDetail({
       setOutcome({ result });
     } catch (error) {
       setOutcome({ error });
+      if (
+        error instanceof ConsoleApiError &&
+        error.code === "console.not_answerable" &&
+        error.details?.blocked === "hidden_unacknowledged"
+      ) {
+        // The server knows of hidden values this copy did not show: show them and ask again.
+        setHiddenRefusal(error);
+        setAckHidden(false);
+      }
       if (error instanceof ConsoleApiError && error.code === "console.digest_mismatch") {
         // A stale tab: reload the item so the person reviews what is current before answering again.
         const fresh = await fetched.refetch();
@@ -154,7 +186,11 @@ export function InboxDetail({
       }
       if (isTyping(e.target)) return;
       if (!answerable) return;
-      if (e.key === "a" && mayApprove) {
+      if (e.key === "a" && mayApprove && !ready) {
+        // Nothing to arm until the hidden values are acknowledged: take the approver to that box.
+        e.preventDefault();
+        ackRef.current?.focus();
+      } else if (e.key === "a" && mayApprove) {
         e.preventDefault();
         setArmed("approve");
         approveRef.current?.focus();
@@ -302,6 +338,17 @@ export function InboxDetail({
                 <CopyButton value={item.digest} label="Copy action digest" className="h-5 w-5" />
               </span>
             </div>
+            {hidden.count > 0 && (
+              <div className="mb-2" data-testid="hidden-values">
+                <Notice tone="warn" title={hiddenNotice(hidden)}>
+                  {hidden.paths.length > 0 && (
+                    <span className="font-mono text-[12px]">
+                      <Visible text={hidden.paths.join(", ")} />
+                    </span>
+                  )}
+                </Notice>
+              </div>
+            )}
             <div className="rounded-md border border-border bg-bg/50 px-3.5 py-3" data-testid="args">
               {loading ? (
                 <div className="flex items-center gap-2 text-sm text-muted" role="status">
@@ -310,19 +357,36 @@ export function InboxDetail({
                   them against the digest before they can be answered.
                 </div>
               ) : (
-                <JsonView value={item.action.args} redacted={item.redacted} />
+                <JsonView
+                  value={item.action.args}
+                  redacted={item.redacted || hidden.count > 0}
+                  redactedTitle={
+                    hidden.by === "console"
+                      ? "Hidden by Console as a likely credential"
+                      : hidden.by === "both"
+                        ? "Hidden by the gate's policy or by Console as a likely credential"
+                        : "Redacted by the gate before it reached Console"
+                  }
+                />
               )}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-muted">
-              {item.args_fetched && (
-                <span className="inline-flex items-center gap-1 text-success-ink">
-                  <RiCheckLine size={12} /> Full action fetched and verified against its digest
-                </span>
-              )}
-              {item.redacted && (
+              {item.args_fetched &&
+                (hidden.count === 0 ? (
+                  <span className="inline-flex items-center gap-1 text-success-ink" data-testid="args-verified">
+                    <RiCheckLine size={12} /> Full action fetched; it matches its digest
+                  </span>
+                ) : (
+                  // Never a check mark next to values the approver cannot see.
+                  <span data-testid="args-verified">
+                    Full action fetched and checked against its digest, which also covers the hidden values you cannot
+                    see here.
+                  </span>
+                ))}
+              {(item.redacted || hidden.count > 0) && !item.can_edit && (
                 <span>
-                  The gate redacted some values before they reached Console, so Edit is not offered: an edit replaces
-                  the whole args and would overwrite the real values with placeholders.
+                  Edit is not offered while values are hidden: an edit replaces the whole args and would overwrite the
+                  hidden values with placeholders.
                 </span>
               )}
               {item.action.call_id && (
@@ -432,6 +496,21 @@ export function InboxDetail({
                 />
                 Then open the next one
               </label>
+              {hidden.count > 0 && mayApprove && (
+                <label
+                  className="flex w-full items-start gap-2 text-sm text-warning-ink sm:order-last"
+                  data-testid="hidden-ack"
+                >
+                  <input
+                    ref={ackRef}
+                    type="checkbox"
+                    className="mt-0.5 accent-ink"
+                    checked={ackHidden}
+                    onChange={(e) => setAckHidden(e.target.checked)}
+                  />
+                  <span>{hiddenAcknowledgement(hidden)}</span>
+                </label>
+              )}
               {restrictionNote(item) && (
                 <p className="w-full text-xs text-muted sm:order-last" data-testid="answer-restriction">
                   {restrictionNote(item)}
@@ -484,7 +563,7 @@ export function InboxDetail({
                     data-answer="approve"
                     onFocus={() => setArmed((a) => (a === "deny" ? null : a))}
                     loading={busy && armed === "approve"}
-                    disabled={!answerable}
+                    disabled={!answerable || !ready}
                     data-armed={armed === "approve" || undefined}
                   >
                     <RiCheckLine size={16} /> Approve{" "}

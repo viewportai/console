@@ -22,9 +22,8 @@ node packages/console/dist/cli/bin.js
 #  Sign in: http://127.0.0.1:7071/login#t=...
 ```
 
-On first start Console pairs the daemon running as the same OS user, if one is running. It also registers
-`./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist. Turn either off with `--no-pair` or
-`--no-sources`.
+On first start Console pairs the daemon running as the same OS user, if one is running (`--no-pair` turns that
+off). Sources are added only explicitly: `viewport-console sources add evals .viewport/evals/runs`, for example.
 
 ## Embed it
 

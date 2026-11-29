@@ -53,7 +53,7 @@ Controlling or answering on a daemon also needs Console's pairing on that daemon
 |---|---|---|
 | `GET /api/v1/inbox?status&source_id&tenant&limit&after` | | A page of items you may see (`next` continues it), with pending counts per source and each daemon's clock skew |
 | `GET /api/v1/inbox/:key` | | One item, as seen by you (`answered_by_you` is per person) |
-| `POST /api/v1/inbox/:key/answer {answer, digest, reason?, message?, edited_args?}` | approve | `{ outcome, item, error? }`: `decided`, `accepted`, `sending`, `conflict`, `rejected`, `failed` |
+| `POST /api/v1/inbox/:key/answer {answer, digest, reason?, message?, edited_args?, acknowledge_hidden?}` | approve | `{ outcome, item, error? }`: `decided`, `accepted`, `sending`, `conflict`, `rejected`, `failed`. Approving an item with `hidden.count > 0` needs `acknowledge_hidden: true`, else 409 `console.not_answerable` with `details: { blocked: "hidden_unacknowledged", hidden, hidden_by }` |
 
 ## Sources, receipts and runs
 

@@ -594,6 +594,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       reason?: string;
       message?: string;
       edited_args?: unknown;
+      acknowledge_hidden?: boolean;
     }>(c);
     if (typeof input.digest !== "string") throw new ConsoleError("console.invalid_request", "digest is required.");
     const result = await s.inbox.answer(c.req.param("key"), who(c), {
@@ -602,6 +603,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
       ...(input.message !== undefined ? { message: input.message } : {}),
       ...(input.edited_args !== undefined ? { edited_args: input.edited_args } : {}),
+      ...(input.acknowledge_hidden === true ? { acknowledge_hidden: true } : {}),
     });
     return c.json(result);
   });
@@ -658,7 +660,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     if (who(c).tenants !== null) throw new ConsoleError("console.not_found", "No such source.");
     const prefix = `/api/v1/sources/${source.id}/files/`;
     const rel = c.req.path.slice(prefix.length);
-    return serveResultsFile(String(source.config.dir), rel, c.req.header("range") ?? null);
+    return serveResultsFile(s.sources.root(source), rel, c.req.header("range") ?? null);
   });
 
   app.get("/api/v1/sources/:source_id/receipts", async (c) => {
@@ -699,7 +701,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
 
   // ---- runs from trajectory stores (DESIGN 5.5) ---------------------------------------------------------
   const runSource = (sourceId: string) =>
-    new RunSource(jsonl(String(s.sources.require(sourceId, "trajectories").config.dir)));
+    new RunSource(jsonl(s.sources.root(s.sources.require(sourceId, "trajectories"))));
 
   app.get("/api/v1/runs", async (c) => {
     const p = who(c);

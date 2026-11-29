@@ -55,6 +55,16 @@ These are known and deliberate, or not fixed yet. Each says what to do about it.
 - **Receipts prove edits and reordering, not a full rewrite.** Console's hash chain shows any edited, removed or
   reordered entry, but someone with write access to the database could rebuild the whole chain. Run
   `viewport-console receipts anchor` regularly and keep the printed head somewhere Console cannot write.
+- **Approval masking hides only whole credentials.** In an approval's args, Console (like HITL) masks a value only
+  when the whole value is a credential (a bearer token, a known key format, a secret-shaped value under a secret
+  key), so masking can never hide part of a command. A token written inside a command or free text is therefore
+  shown to everyone who can read the inbox. Pass secrets to tools as separate arguments, not inline in commands.
+  Approving an item with masked values needs an explicit acknowledgement.
+- **A source in a folder agents can write can be forged.** An agent that can write a receipts file can replace it
+  with a self-consistent chain, and an agent can rewrite Evals results. Console verifies the chain, not who wrote it.
+  Register receipt and Evals sources only from folders agents cannot write, and anchor receipt chains externally.
+  (Console never adds a source on its own, refuses a source root that is a symbolic link, and refuses one that
+  overlaps a directory holding keys, at registration and on every read.)
 - **Pairing targets are resolved twice.** Console checks a pairing link's host against link-local and metadata
   addresses, then the daemon client resolves it again to dial, so a name could be re-pointed in between. Pair with
   an IP address, or through the local socket, when you do not trust the DNS on the path. (HITL reply URLs are

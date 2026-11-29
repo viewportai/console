@@ -18,14 +18,14 @@ still mint a sign-in link (`open`), which signs in as the local admin, so treat 
 
 | Command | Does |
 |---|---|
-| `serve` | Run in the foreground: bind, pair the local daemon, register default sources, and sign you in (opens the browser in a terminal; `--no-open` prints the link) |
+| `serve` | Run in the foreground: bind, pair the local daemon, and sign you in (opens the browser in a terminal; `--no-open` prints the link). It adds no sources; use `sources add` |
 | `up`, `down`, `logs` | Run as a background process; stop it; print `<home>/console.log` |
 | `open` | Print a new single-use sign-in link (local mode); in a terminal it also opens it, `--no-open` only prints |
 | `pair [<link>] [--replace]` | Pair a daemon from a link (`--replace` re-pairs one already paired); with no link, the daemon running as this user |
 | `daemons` | List paired daemons with connection state and fingerprint |
 | `daemons rm <daemon_id>` | Unpair: `peer.leave` when online, else print the revoke command for the daemon |
 | `sources` | List sources |
-| `sources add evals <dir>` | Register an Evals results directory |
+| `sources add evals <dir>` | Register an Evals results directory. Every source root is checked when added and on every read: never a symbolic link itself, never inside or a parent of a directory that holds keys (Console's home, the daemon's, the viewer's) |
 | `sources add receipts <path>` | Register a HITL receipts JSONL file |
 | `sources add trajectories <dir> [--name <n>]` | Register a directory of agent runs (core's JSONL store) |
 | `sources add hitl --name <n> [--reply-url <u>] [--webhook] [--allow-private]` | Register a HITL gate; prints `VIEWPORT_HITL_CONSOLE_URL` once (or a webhook URL and secret with `--webhook`). `--allow-private` lets the reply URL point at a private or shared range |
@@ -51,7 +51,6 @@ rotating.
 | `--host <h>`, `--port <p>` | Bind address for `serve` (default `127.0.0.1:7071`; `--port 0` picks a free port) |
 | `--no-open` | Do not open the browser |
 | `--no-pair` | Do not pair the local daemon on start |
-| `--no-sources` | Do not register `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` |
 | `--no-link` | Print no sign-in link (what `up` uses, since its output goes to `console.log`) |
 | `--json` | Machine-readable output |
 | `--name`, `--reply-url`, `--webhook`, `--allow-private`, `--scopes`, `--tenants` | Arguments of `sources add` and `tokens add` |

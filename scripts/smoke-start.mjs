@@ -9,7 +9,7 @@ import { join } from "node:path";
 const root = join(import.meta.dirname, "..");
 const home = mkdtempSync(join(os.homedir(), ".vpc-smoke-"));
 const bin = join(root, "packages", "console", "dist", "cli", "bin.js");
-const args = [bin, "serve", "--home", home, "--port", "0", "--no-open", "--no-pair", "--no-sources"];
+const args = [bin, "serve", "--home", home, "--port", "0", "--no-open", "--no-pair"];
 const child = spawn(process.execPath, ["--no-warnings", ...args], { stdio: ["ignore", "pipe", "pipe"] });
 let output = "";
 child.stdout.on("data", (d) => (output += d));

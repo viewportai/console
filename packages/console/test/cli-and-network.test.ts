@@ -71,8 +71,9 @@ describe("viewport-console CLI", () => {
     expect(added.out.lines.join("\n")).toMatch(/VIEWPORT_HITL_CONSOLE_URL=http:\/\/hsrc_/);
     expect((await run("sources")).out.lines.some((l) => l.includes("refunds"))).toBe(true);
     expect((await run("sources", "add", "nope")).code).toBe(2);
-    const trajectoriesDir = path.join(home, "trajectories");
-    fs.mkdirSync(trajectoriesDir);
+    // Outside Console's home: a source inside it is refused (it holds keys).
+    const trajectoriesDir = scratch(".vpc-cli-runs-");
+    expect((await run("sources", "add", "trajectories", home, "--name", "keys")).code).toBe(1);
     const traj = await run("sources", "add", "trajectories", trajectoriesDir, "--name", "runs");
     expect(traj.code).toBe(0);
     expect(traj.out.lines[0]).toMatch(/^\S+\s+trajectories\s+runs$/);
@@ -146,12 +147,16 @@ describe("viewport-console CLI", () => {
     expect(out.lines.find((l) => l.startsWith("Sign in:"))).toMatch(/^Sign in: http/);
     expect(out.lines[0]).toMatch(/^Viewport Console\s+http:\/\/127\.0\.0\.1:\d+/);
     expect(out.lines.some((l) => l.startsWith("Paired this machine's daemon  local-box"))).toBe(true);
-    expect(out.lines).toContain("Showing ./.viewport/evals/runs");
+    // A results dir in the current folder is never registered by serve (an agent could plant a symlink there).
+    expect(out.lines.join("\n")).not.toMatch(/Showing/);
     expect(fs.existsSync(path.join(home, "server.json"))).toBe(true);
     // A second CLI invocation talks to the running server over HTTP.
     const second = io();
     expect(await runCli(["--home", home, "daemons"], second)).toBe(0);
     expect(second.lines[0]).toContain("online");
+    const listed = io();
+    expect(await runCli(["--home", home, "sources"], listed)).toBe(0);
+    expect(listed.lines.join("\n")).not.toMatch(/evals/);
     stop();
     expect(await running).toBe(0);
     expect(fs.existsSync(path.join(home, "server.json"))).toBe(false);

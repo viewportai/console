@@ -18,8 +18,16 @@ export interface InboxItem {
   args_digest?: string;
   /** What an answer binds to: the HITL action digest, or the daemon's `action_digest`. */
   digest: string;
-  /** HITL redact hook changed the args (DESIGN 6.1). Daemon: false. */
+  /** Some args are hidden: by the gate's redaction (HITL), or by Console's credential masking (daemon). */
   redacted: boolean;
+  /**
+   * The masked values: how many, and where (core's `formatPath`, relative to `action.args`: `token`,
+   * `headers[0].value`; `args` when the args themselves are hidden). The same view goes to everyone. Approving an item
+   * with `count > 0` needs `acknowledge_hidden: true`.
+   */
+  hidden: { count: number; paths: string[] };
+  /** Who hid them, when `hidden.count > 0`: the gate's markers, Console's masking, or both. */
+  hidden_by?: "gate" | "console" | "both";
   /** Policy text, or text the agent wrote. They are shown differently. */
   reason?: { text: string; from: "policy" | "agent" };
   tenant: string | null;
@@ -82,4 +90,6 @@ export interface AnswerInput {
   message?: string;
   /** Replaces the args on approve, only when `can_edit`. */
   edited_args?: unknown;
+  /** Approve although `hidden.count > 0`: the approver accepts not seeing those values. */
+  acknowledge_hidden?: boolean;
 }

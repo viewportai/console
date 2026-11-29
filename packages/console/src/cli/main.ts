@@ -30,7 +30,7 @@ export interface CliIO {
 
 const USAGE = `viewport-console [command] [options]
 
-  (no command) | serve     run Console in the foreground (opens the browser, pairs the local daemon, adds default sources)
+  (no command) | serve     run Console in the foreground (opens the browser, pairs the local daemon)
   up | down | logs         run Console as a background service
   open                     print a new single-use sign-in link (and open it, when run in a terminal)
   pair [<link>] [--replace] pair a daemon from a link (--replace: re-pair one already paired); no argument: this machine's
@@ -47,7 +47,7 @@ Options:
   --home <dir>   Console's home (default VIEWPORT_CONSOLE_HOME, else ~/.viewport/console)
   --host <h>  --port <p>   where serve listens (default 127.0.0.1:7071; --port 0 picks a free port)
   --no-open      do not open the browser        --no-pair     do not pair this machine's daemon
-  --no-sources   do not add ./.viewport sources --no-link     print no sign-in link (what up uses)
+  --no-link      print no sign-in link (what up uses)
   --unprotected-home  pair this machine's daemon even though it does not hide Console's home from its agents
                  (a --home other than ~/.viewport/console and $VIEWPORT_CONSOLE_HOME); CLI sign-in links then leave
                  out approve. Better: export VIEWPORT_CONSOLE_HOME=<dir> for both the daemon and Console.
@@ -60,7 +60,6 @@ interface Flags {
   port?: string;
   open: boolean;
   pair: boolean;
-  sources: boolean;
   link: boolean;
   replace: boolean;
   unprotectedHome: boolean;
@@ -83,6 +82,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       port: { type: "string" },
       "no-open": { type: "boolean", default: false },
       "no-pair": { type: "boolean", default: false },
+      // Accepted and ignored: serve no longer adds sources from the current folder (older scripts still pass it).
       "no-sources": { type: "boolean", default: false },
       "no-link": { type: "boolean", default: false },
       replace: { type: "boolean", default: false },
@@ -106,7 +106,6 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       ...(values.port ? { port: values.port } : {}),
       open: !values["no-open"],
       pair: !values["no-pair"],
-      sources: !values["no-sources"],
       link: !values["no-link"],
       replace: values.replace ?? false,
       unprotectedHome: values["unprotected-home"] ?? false,
@@ -456,20 +455,8 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
           `warning: ${unprotectedHomeMessage(home, true)} Until then, sign-in links from the CLI give read and control only.`,
         );
     });
-    if (flags.sources) {
-      const evals = path.join(io.cwd, ".viewport", "evals", "runs");
-      const receipts = path.join(io.cwd, ".viewport", "receipts.jsonl");
-      const shown: string[] = [];
-      if (fs.existsSync(evals)) {
-        await app.sources.add({ kind: "evals", dir: evals });
-        shown.push("./.viewport/evals/runs");
-      }
-      if (fs.existsSync(receipts)) {
-        await app.sources.add({ kind: "receipts", path: receipts });
-        shown.push("./.viewport/receipts.jsonl");
-      }
-      if (shown.length) io.out(`Showing ${shown.join(" and ")}`);
-    }
+    // Sources are only ever added explicitly (`sources add`, console.yaml): serve never registers anything from the
+    // current folder, where an agent could plant a symlink to a directory that holds keys.
     // `up` runs serve with --no-link: a sign-in link is a credential and its output goes to console.log.
     if (app.services.auth.mode === "local" && !flags.link) io.out("Sign in: run `viewport-console open`.");
     else if (app.services.auth.mode === "local") {

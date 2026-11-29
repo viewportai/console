@@ -173,3 +173,51 @@ export function personLabel(by: string, me?: string): string {
   if (by.startsWith("peer:vpp_")) return "this Console";
   return by;
 }
+
+/** Values hidden from everyone who sees this item, and who hid them. Paths are relative to `action.args`. */
+export interface HiddenValues {
+  count: number;
+  paths: string[];
+  by?: "gate" | "console" | "both";
+}
+
+/**
+ * The item's hidden values, or the ones a refused approval reported (409 `console.not_answerable`,
+ * `details.blocked: "hidden_unacknowledged"`), whichever says more.
+ */
+export function hiddenOf(item: unknown, refusal?: unknown): HiddenValues {
+  const read = (v: { hidden?: unknown; hidden_by?: unknown } | undefined): HiddenValues | undefined => {
+    const h = v?.hidden as { count?: unknown; paths?: unknown } | undefined;
+    if (!h || typeof h.count !== "number") return undefined;
+    const paths = Array.isArray(h.paths) ? h.paths.filter((p): p is string => typeof p === "string") : [];
+    const by =
+      v?.hidden_by === "gate" || v?.hidden_by === "console" || v?.hidden_by === "both" ? v.hidden_by : undefined;
+    return { count: h.count, paths, ...(by ? { by } : {}) };
+  };
+  const own = read(item as { hidden?: unknown }) ?? { count: 0, paths: [] };
+  const details = (refusal as { code?: string; details?: { blocked?: unknown } } | undefined) ?? undefined;
+  const reported =
+    details?.code === "console.not_answerable" && details.details?.blocked === "hidden_unacknowledged"
+      ? read(details.details as { hidden?: unknown; hidden_by?: unknown })
+      : undefined;
+  return reported && reported.count > own.count ? reported : own;
+}
+
+/** "2 values hidden by the gate's policy", in the words for who hid them. */
+export function hiddenNotice(h: HiddenValues): string {
+  const n = `${h.count} ${h.count === 1 ? "value" : "values"} hidden`;
+  if (h.by === "gate") return `${n} by the gate's policy before they reached Console`;
+  if (h.by === "console") return `${n} by Console as likely credentials`;
+  if (h.by === "both") return `${n}, by the gate's policy and by Console as likely credentials`;
+  return n;
+}
+
+/** The approver's acknowledgement, in plain words about the risk. */
+export function hiddenAcknowledgement(h: HiddenValues): string {
+  return `Approve with ${h.count} hidden ${h.count === 1 ? "value" : "values"}: I accept that I cannot see ${h.count === 1 ? "it" : "them"}`;
+}
+
+/** Whether Approve may be sent: anything hidden needs the approver's explicit acknowledgement first. */
+export function approveReady(h: HiddenValues, acknowledged: boolean): boolean {
+  return h.count === 0 || acknowledged;
+}

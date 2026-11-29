@@ -57,7 +57,8 @@ describe("approval args in SessionInfo go through the redactor", () => {
     const supervisor = createTestSupervisor({
       runners: [
         fakeRunner("agent", [
-          callTool("Bash", { command: `curl -H 'Authorization: ${secret}' x` }, { approval: true }),
+          // A whole credential value is masked; the command around it never is (masking cannot hide what runs).
+          callTool("Bash", { command: 'curl -H "Authorization: $AUTH" x', authorization: secret }, { approval: true }),
           exit(0),
         ]),
       ],
@@ -72,7 +73,8 @@ describe("approval args in SessionInfo go through the redactor", () => {
     });
     const text = JSON.stringify(listed);
     expect(text).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
-    expect(text).toContain("[redacted]");
+    expect(text).toContain("[redacted hmac:");
+    expect(text).toContain('curl -H \\"Authorization: $AUTH\\" x');
     expect(JSON.stringify(await viewer.sessions.get(daemon.daemon_id, session.id))).not.toContain("abcdefghijklmnop");
     const item = await until(() => tc.inbox.items()[0]);
     expect(JSON.stringify(item.action)).not.toContain("abcdefghijklmnop");
@@ -81,9 +83,24 @@ describe("approval args in SessionInfo go through the redactor", () => {
       "abcdefghijklmnop",
     );
     // The digest is still the daemon's over the real action: an approver's answer binds and lands.
+    // The masked value is listed by path, and approving without seeing it needs an explicit acknowledgement.
+    expect(item).toMatchObject({ hidden: { count: 1, paths: ["authorization"] }, hidden_by: "console" });
     const cam = await tc.as("cam", "controller");
-    const answered = await cam.inbox.answer(item.key, { answer: "approve", digest: item.digest });
-    expect(answered).toBeDefined();
+    await expect(cam.inbox.answer(item.key, { answer: "approve", digest: item.digest })).rejects.toMatchObject({
+      code: "console.not_answerable",
+      status: 409,
+      details: {
+        blocked: "hidden_unacknowledged",
+        hidden: { count: 1, paths: ["authorization"] },
+        hidden_by: "console",
+      },
+    });
+    const answered = await cam.inbox.answer(item.key, {
+      answer: "approve",
+      digest: item.digest,
+      acknowledge_hidden: true,
+    });
+    expect(answered.outcome).toBe("decided");
   });
 });
 

@@ -5,7 +5,6 @@ import { fromBase64Url, toBase64Url } from "../util/encoding.js";
  * X25519 keys and fingerprints (wire 5.1). Fingerprints come from the daemon (`@viewportai/daemon/client`
  * `fingerprint`, C2); this file adds Console's own storage format and the grouped display of wire 5.3.
  */
-export { fingerprint };
 
 /** A static X25519 identity: the raw public key, a WebCrypto private key, and the public key as base64url. */
 export interface KeyIdentity {

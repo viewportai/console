@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { JWTVerifyGetKey } from "jose";
@@ -13,6 +14,7 @@ import {
   tailscaleSocket,
 } from "./auth/proxy.js";
 import { EventCache, type EventCacheOptions, type Redactor } from "./cache/event-cache.js";
+import { loadOrCreateMaskKey } from "./cache/mask.js";
 import { type Clock, isoAt, systemClock } from "./clock.js";
 import { type ConfigFile, isLoopback, type ResolvedConfig, readConfigFile, resolveConfig } from "./config/config.js";
 import { clientNetwork, localDaemonHome, readDaemonState } from "./daemons/client-network.js";
@@ -218,7 +220,10 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
 
     const registry = new DaemonRegistry(db, box, now);
     const sessions = new SessionStore(db, now);
+    // Approval markers are keyed per home: approvers can tell masked values apart, nobody can brute-force them.
+    const maskKey = await loadOrCreateMaskKey(db, box);
     const cache = new EventCache(db, clock, {
+      maskKey,
       ...(options.cache ?? {}),
       output: options.cache?.output ?? config.cache.output,
       ...(options.redact !== undefined ? { redact: options.redact } : {}),
@@ -297,7 +302,17 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
               ),
             )
           : loadOrCreateReviewKey(db, box, reviewProbe?.state === "ok" ? reviewProbe.entry : undefined));
-    const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey, options.lookup);
+    // No source may overlap a directory that holds keys (DESIGN 11 row 1), whatever a symlink says.
+    const keyRoots = () =>
+      [
+        home,
+        config.daemon.home ?? env.VIEWPORT_HOME,
+        path.join(os.homedir(), ".viewport", "daemon"),
+        path.join(os.homedir(), ".viewport", "console"),
+        path.join(os.homedir(), ".viewport", "viewer"),
+        ...homeGuard.isolationRoots(),
+      ].filter((p): p is string => typeof p === "string" && p.length > 0);
+    const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey, options.lookup, keyRoots);
     for (const source of config.sources) await sources.add(source as SourceInput);
     const stores = new HitlStores((source) => sources.storeTarget(source));
     const receipts = new ReceiptSources(chain, sources, stores);

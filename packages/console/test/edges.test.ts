@@ -270,13 +270,16 @@ describe("CLI output modes", () => {
     expect((await run("pair", (await daemon.offer()).link, "--json")).json()).toMatchObject({
       daemon: { role: "controller" },
     });
-    const runs = path.join(home, "runs");
+    // Sources live outside Console's home: a root inside it is refused (it holds keys).
+    const data = fs.mkdtempSync(path.join(os.homedir(), ".vpc-json-data-"));
+    made.push(data);
+    const runs = path.join(data, "runs");
     fs.mkdirSync(runs);
     expect((await run("sources", "add", "evals", runs, "--name", "suite", "--json")).json()).toMatchObject({
       source: { name: "suite" },
     });
-    fs.writeFileSync(path.join(home, "r.jsonl"), "");
-    expect((await run("sources", "add", "receipts", path.join(home, "r.jsonl"))).code).toBe(0);
+    fs.writeFileSync(path.join(data, "r.jsonl"), "");
+    expect((await run("sources", "add", "receipts", path.join(data, "r.jsonl"))).code).toBe(0);
     expect((await run("sources", "add", "hitl", "--name", "plain", "--webhook")).lines.join("\n")).toContain(
       "webhook secret",
     );
