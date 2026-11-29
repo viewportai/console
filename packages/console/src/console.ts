@@ -31,6 +31,7 @@ import { ConsoleChain } from "./receipts/chain.js";
 import { createApp } from "./server/app.js";
 import { type Listening, listen } from "./server/listen.js";
 import { type Origins, originsFor } from "./server/security.js";
+import { loadWebBundle, type WebBundle } from "./server/web-bundle.js";
 import { HitlHooks } from "./sources/hitl-hooks.js";
 import { HitlStores } from "./sources/hitl-store.js";
 import { ReceiptSources } from "./sources/receipt-sources.js";
@@ -80,6 +81,8 @@ export interface ConsoleOptions {
   /** Proxy-mode proof override (tests); else built from `auth` config. */
   proof?: IdentityProof;
   tailscale?: TailscaleLocalApi;
+  /** This machine's own addresses, for the Tailscale proof (tests); else every interface's. */
+  localAddresses?: () => Iterable<string>;
   cloudflareKeys?: JWTVerifyGetKey;
   /** The header proxy secret; default env `VIEWPORT_CONSOLE_PROXY_SECRET`. */
   proxySecret?: string;
@@ -115,7 +118,8 @@ export interface ConsoleServices {
   inbox: Inbox;
   hooks: HitlHooks;
   origins: Origins;
-  webRoot: string | undefined;
+  /** The built web UI, read into memory at start (never read from disk per request). */
+  web: WebBundle | undefined;
   /** Whether the local daemon hides this home from its agents (DESIGN 11 row 1). */
   homeGuard: HomeGuard;
   /** Attributes library calls (`app.inbox.answer(...)` from code). */
@@ -209,8 +213,11 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     const now = () => isoAt(clock.now());
 
     const proof = options.proof ?? buildProof(config, options, env);
+    // Whether daemons hide Console's home: decides the CLI token's scopes (read only in a home not every daemon hides).
+    const homeGuard = new HomeGuard(home, env);
     const auth = new Auth(db, clock, {
       mode: config.auth.mode,
+      cliCapped: () => !homeGuard.hiddenFromEveryDaemon(),
       ...(proof ? { proof } : {}),
       ...(config.auth.default_role ? { defaultRole: config.auth.default_role } : {}),
     });
@@ -237,7 +244,11 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
           ? { daemonHome: (config.daemon.home ?? env.VIEWPORT_HOME)! }
           : {}),
       });
-    const homeGuard = new HomeGuard(home, env);
+    // The web UI is read once, now: a later write to dist/web (by anything that can write Console's install)
+    // changes nothing served until a restart.
+    const webRootPath = options.webRoot === false ? undefined : (options.webRoot ?? defaultWebRoot());
+    const webBundle =
+      webRootPath && fs.existsSync(path.join(webRootPath, "index.html")) ? loadWebBundle(webRootPath) : undefined;
     const isLocalDaemon = (daemonId: string) =>
       homeGuard.isLocal(daemonId) ||
       (!options.network &&
@@ -355,7 +366,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       hooks,
       origins,
       homeGuard,
-      webRoot: options.webRoot === false ? undefined : (options.webRoot ?? defaultWebRoot()),
+      web: webBundle,
       system: tokenPrincipal("app", ["read", "control", "approve", "admin"], null),
     };
 
@@ -443,7 +454,10 @@ function buildProof(
     case "local":
       return undefined;
     case "tailscale":
-      return tailscaleProof(options.tailscale ?? tailscaleSocket(config.auth.tailscale?.socket));
+      return tailscaleProof(options.tailscale ?? tailscaleSocket(config.auth.tailscale?.socket), {
+        trustServeHeaders: config.auth.tailscale?.trust_serve_headers === true,
+        ...(options.localAddresses ? { localAddresses: options.localAddresses } : {}),
+      });
     case "cloudflare-access": {
       const cf = config.auth.cloudflare_access;
       if (!cf) throw new ConsoleError("console.config_invalid", "auth.cloudflare_access needs team and audience.");

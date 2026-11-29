@@ -66,6 +66,36 @@ describe("HomeGuard", () => {
     expect(new HomeGuard(home, { VIEWPORT_CONSOLE_HOME: link }, fakeHome).coverage()).toBe("env");
   });
 
+  it("counts only the default home as hidden from every daemon on the machine", () => {
+    const home = scratch(".vpc-guard-");
+    const fakeHome = scratch(".vpc-user-");
+    const def = path.join(fakeHome, ".viewport", "console");
+    expect(new HomeGuard(null, {}).hiddenFromEveryDaemon()).toBe(true);
+    expect(new HomeGuard(def, {}, fakeHome).hiddenFromEveryDaemon()).toBe(true);
+    expect(new HomeGuard(def, {}, fakeHome).warning()).toBeUndefined();
+    // $VIEWPORT_CONSOLE_HOME: a daemon started without the same export does not hide it.
+    const env = new HomeGuard(home, { VIEWPORT_CONSOLE_HOME: home }, fakeHome);
+    expect(env.covered()).toBe(true);
+    expect(env.hiddenFromEveryDaemon()).toBe(false);
+    expect(env.warning()).toMatch(/^Unverified: .*daemon started without it .*can only read here/);
+    // Verified by this machine's daemon: still not by the others.
+    const verified = new HomeGuard(home, {}, fakeHome);
+    verified.check({ isolation: [home] });
+    expect(verified.coverage()).toBe("daemon");
+    expect(verified.hiddenFromEveryDaemon()).toBe(false);
+    expect(verified.warning()).toMatch(/Other daemons on this machine hide only ~\/\.viewport\/console/);
+    // The default home stays the default when the daemon lists it.
+    const both = new HomeGuard(def, {}, fakeHome);
+    both.check({ isolation: [path.join(fakeHome, ".viewport")] });
+    expect(both.coverage()).toBe("default");
+    expect(both.hiddenFromEveryDaemon()).toBe(true);
+    // The daemon's word that it does not hide it wins.
+    const not = new HomeGuard(def, {}, fakeHome);
+    not.check({ isolation: ["/nowhere"] });
+    expect(not.coverage()).toBe("unprotected");
+    expect(not.hiddenFromEveryDaemon()).toBe(false);
+  });
+
   it("lets a daemon's listed deny roots decide when it lists them (hello.isolation)", () => {
     const home = scratch(".vpc-guard-");
     expect(isolationRoots({})).toBeUndefined();
@@ -173,7 +203,7 @@ describe("a daemon that lists its deny roots (daemon 9f3f427: console_home, hell
       expect(paired.warnings.join(" ")).not.toMatch(/VIEWPORT_CONSOLE_HOME/);
       expect(supervisor.sandbox.denied).toContain(home);
       expect(app.services.homeGuard.coverage()).toBe("daemon");
-      // Covered now, so the CLI token's links are full again.
+      // Hidden from this daemon now, not from a daemon started elsewhere: the CLI token's links stay capped.
       const { LOCAL_CLI_CREATOR } = await import("../src/auth/auth.js");
       const cli = (
         await app.services.auth.createToken("cli", ["read", "control", "admin"], { createdBy: LOCAL_CLI_CREATOR })
@@ -184,7 +214,9 @@ describe("a daemon that lists its deny roots (daemon 9f3f427: console_home, hell
           headers: { authorization: `Bearer ${cli}` },
         }),
       );
-      expect(((await minted.json()) as { scopes?: string[] }).scopes).toBeUndefined();
+      const body = (await minted.json()) as { scopes?: string[]; warning?: string };
+      expect(body.scopes).toEqual(["read"]);
+      expect(body.warning).toMatch(/verified that it hides Console's home .*Other daemons on this machine/);
     } finally {
       await app.close();
     }
@@ -284,9 +316,13 @@ describe("every reconnect of this machine's daemon checks hello.isolation", () =
             headers: { authorization: `Bearer ${cli}`, ...(init.headers ?? {}) },
           }),
         );
-      const scopesOfLink = async () =>
-        ((await (await call("/api/v1/login/links", { method: "POST" })).json()) as { scopes?: string[] }).scopes;
-      expect(await scopesOfLink()).toBeUndefined();
+      const link = async () =>
+        (await (await call("/api/v1/login/links", { method: "POST" })).json()) as {
+          scopes?: string[];
+          warning?: string;
+        };
+      // Verified by this daemon only: capped all along, and the warning says which case it is.
+      expect(await link()).toMatchObject({ scopes: ["read"], warning: expect.stringMatching(/verified/) });
       // The daemon restarts: its channels drop and Console connects again.
       const bounce = async () => {
         daemon.faults.drop();
@@ -301,7 +337,10 @@ describe("every reconnect of this machine's daemon checks hello.isolation", () =
       await until(() => (app.services.homeGuard.coverage() === "unprotected" ? true : undefined));
       expect(changes).toEqual(["unprotected"]);
       expect(app.services.hub.isOnline(id)).toBe(true);
-      expect(await scopesOfLink()).toEqual(["read", "control"]);
+      expect(await link()).toMatchObject({
+        scopes: ["read"],
+        warning: expect.stringMatching(/not in the daemon's read-deny roots/),
+      });
       const admin = (await app.services.auth.createToken("adm", ["read", "admin"], { createdBy: "t" })).token;
       const doctor = (await (
         await app.fetch(
@@ -361,12 +400,12 @@ describe("sign-in links from the CLI token in an unprotected home", () => {
     return { app, call, body, session, me, home };
   }
 
-  it("gives read and control only, says why, and lets an approve-holding session mint a full link", async () => {
+  it("gives read only, says why, and lets an approve-holding session mint a full link", async () => {
     const { app, call, body, session, me, home } = await linkFor(() => ({}));
     try {
-      expect(body.scopes).toEqual(["read", "control"]);
+      expect(body.scopes).toEqual(["read"]);
       expect(body.warning).toContain(`export VIEWPORT_CONSOLE_HOME=${home}`);
-      expect(me.scopes.sort()).toEqual(["control", "read"]);
+      expect(me.scopes).toEqual(["read"]);
       // No admin: it cannot mint a token with approve, nor another link.
       const token = await call("/api/v1/tokens", {
         method: "POST",
@@ -390,11 +429,49 @@ describe("sign-in links from the CLI token in an unprotected home", () => {
     }
   });
 
-  it("gives a full session when $VIEWPORT_CONSOLE_HOME names the home", async () => {
-    const { app, body, me } = await linkFor((home) => ({ VIEWPORT_CONSOLE_HOME: home }));
+  it("stays capped when $VIEWPORT_CONSOLE_HOME names the home: a daemon started without it reads the token", async () => {
+    const { app, call, body, me } = await linkFor((home) => ({ VIEWPORT_CONSOLE_HOME: home }));
     try {
-      expect(body.warning).toBeUndefined();
-      expect(me.scopes).toContain("approve");
+      expect(body.scopes).toEqual(["read"]);
+      expect(body.warning).toMatch(/^Unverified: .*\$VIEWPORT_CONSOLE_HOME.*session `serve` opened/);
+      expect(me.scopes).toEqual(["read"]);
+      // The link `serve` prints to its terminal (never on disk) still signs in with every permission.
+      const signIn = await call("/api/v1/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://127.0.0.1:7071" },
+        body: JSON.stringify({ token: new URL(await app.signInLink()).hash.slice("#t=".length) }),
+      });
+      const { session } = (await signIn.json()) as { session: string };
+      const full = (await (await call("/api/v1/me", { headers: { authorization: `Bearer ${session}` } })).json()) as {
+        role: string;
+        scopes: string[];
+      };
+      expect(full.role).toBe("admin");
+      expect(full.scopes).toContain("approve");
+      const doctor = (await (
+        await call("/api/v1/doctor", { headers: { authorization: `Bearer ${session}` } })
+      ).json()) as { home_coverage: string; cli_token: string; warnings: string[] };
+      expect(doctor).toMatchObject({ home_coverage: "env", cli_token: "read" });
+      expect(doctor.warnings.join(" ")).toMatch(/^Unverified/);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("gives a full session where nothing is on disk (an in-memory Console)", async () => {
+    const app = await createConsole({ home: false, env: {}, identityVault: memoryVault(), webRoot: false });
+    try {
+      const { LOCAL_CLI_CREATOR } = await import("../src/auth/auth.js");
+      const cli = (
+        await app.services.auth.createToken("cli", ["read", "control", "admin"], { createdBy: LOCAL_CLI_CREATOR })
+      ).token;
+      const minted = await app.fetch(
+        new Request("http://127.0.0.1:7071/api/v1/login/links", {
+          method: "POST",
+          headers: { authorization: `Bearer ${cli}` },
+        }),
+      );
+      expect(((await minted.json()) as { scopes?: string[] }).scopes).toBeUndefined();
     } finally {
       await app.close();
     }
@@ -418,10 +495,156 @@ describe("the CLI in an unprotected home", () => {
     const opened = io();
     expect(await runCli(["--home", home, "open"], opened)).toBe(0);
     expect(opened.lines[0]).toMatch(/\/login#t=/);
-    expect(opened.errors.join(" ")).toMatch(/read and control only/);
+    expect(opened.errors.join(" ")).toMatch(/can only read here/);
     stop();
     expect(await running).toBe(0);
     await daemon.close();
+  });
+});
+
+describe("the CLI with $VIEWPORT_CONSOLE_HOME (the quickstart's export)", () => {
+  it("serve says the home is unverified and prints a full sign-in link; open is capped; doctor says both", async () => {
+    const home = scratch(".vpc-try-");
+    const env = { VIEWPORT_CONSOLE_HOME: home };
+    let stop: () => void = () => {};
+    const out = io({
+      env,
+      consoleOptions: { network: inProcessNetwork(), identityVault: memoryVault(), port: 0, webRoot: false },
+      untilSignal: () => new Promise<void>((r) => (stop = r)),
+    });
+    const running = runCli(["--no-pair", "--no-open"], out);
+    await until(() => out.lines.some((l) => l.startsWith("Sign in:")) || undefined);
+    expect(out.errors.join("\n")).toMatch(/warning: Unverified: .*daemon started without it/);
+    const link = out.lines
+      .find((l) => l.startsWith("Sign in:"))!
+      .split(" ")
+      .pop()!;
+    const base = new URL(link).origin;
+    const login = await fetch(`${base}/api/v1/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ token: new URL(link).hash.slice("#t=".length) }),
+    });
+    const { session } = (await login.json()) as { session: string };
+    const me = (await (
+      await fetch(`${base}/api/v1/me`, { headers: { authorization: `Bearer ${session}` } })
+    ).json()) as {
+      scopes: string[];
+    };
+    expect(me.scopes).toEqual(expect.arrayContaining(["read", "control", "approve", "admin"]));
+    const opened = io({ env });
+    expect(await runCli(["open"], opened)).toBe(0);
+    expect(opened.errors.join(" ")).toMatch(/^warning: Unverified: .*can only read here/);
+    const doctor = io({ env });
+    expect(await runCli(["doctor"], doctor)).toBe(0);
+    expect(doctor.lines).toContain(
+      "home coverage     unverified ($VIEWPORT_CONSOLE_HOME; daemons started without the export do not hide it)",
+    );
+    expect(doctor.lines).toContain("cli token         read only (and the links it mints)");
+    stop();
+    expect(await running).toBe(0);
+  });
+});
+
+describe("the CLI token itself in a home not every daemon hides", () => {
+  it("can only read: the token, relabel and sign-out calls an agent made with it are refused, and say why", async () => {
+    const home = scratch(".vpc-try-");
+    const { network, daemon } = await localDaemon();
+    const app = await createConsole({
+      home,
+      env: { VIEWPORT_CONSOLE_HOME: home },
+      network,
+      identityVault: memoryVault(),
+      webRoot: false,
+    });
+    try {
+      const paired = await app.daemons.pairLocal();
+      const { LOCAL_CLI_CREATOR } = await import("../src/auth/auth.js");
+      const cli = (
+        await app.services.auth.createToken("cli", ["read", "control", "admin"], { createdBy: LOCAL_CLI_CREATOR })
+      ).token;
+      const approver = (await app.services.auth.exchange(new URL(await app.signInLink()).hash.slice("#t=".length)))
+        .session;
+      const call = (pathname: string, init: RequestInit = {}, env?: unknown) =>
+        app.fetch(
+          new Request(`http://127.0.0.1:7071${pathname}`, {
+            ...init,
+            headers: { authorization: `Bearer ${cli}`, "content-type": "application/json", ...(init.headers ?? {}) },
+          }),
+          env,
+        );
+      const me = (await (await call("/api/v1/me")).json()) as { role: string; scopes: string[] };
+      expect(me).toMatchObject({ role: "viewer", scopes: ["read"] });
+      // 1. A lasting token, 2. relabeling a daemon, 3. signing the approver out.
+      const attempts = [
+        await call("/api/v1/tokens", { method: "POST", body: JSON.stringify({ name: "keep", scopes: ["admin"] }) }),
+        await call(`/api/v1/daemons/${paired.daemon.daemon_id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ name: "build-box" }),
+        }),
+        await call("/api/v1/auth/revoke-sessions", { method: "POST", body: "{}" }),
+      ];
+      for (const res of attempts) {
+        expect(res.status).toBe(403);
+        const error = (await res.json()) as { message: string; details: { reason: string } };
+        expect(error.details.reason).toBe("cli_token_capped");
+        expect(error.message).toMatch(/The CLI's token can only read in this home/);
+      }
+      expect(app.services.auth.tokens().map((t) => t.name)).not.toContain("keep");
+      expect(app.daemons.list()[0]!.name).not.toBe("build-box");
+      expect(
+        await app.services.auth.authenticate({
+          headers: new Headers({ authorization: `Bearer ${approver}` }),
+          remoteAddress: undefined,
+        }),
+      ).toBeDefined();
+      // No control either: no sessions on paired daemons, no pairing.
+      const started = await call(`/api/v1/daemons/${paired.daemon.daemon_id}/sessions`, {
+        method: "POST",
+        body: JSON.stringify({ runner: "command", cwd: "/" }),
+      });
+      expect(started.status).toBe(403);
+      expect((await call("/api/v1/daemons", { method: "POST", body: JSON.stringify({ local: true }) })).status).toBe(
+        403,
+      );
+      // Its links read too, and a session from one cannot do more.
+      const link = (await (await call("/api/v1/login/links", { method: "POST" })).json()) as { scopes: string[] };
+      expect(link.scopes).toEqual(["read"]);
+      // Doctor still answers, so the CLI can say what is wrong.
+      expect((await call("/api/v1/doctor")).status).toBe(200);
+      // The same token from code in this process (the CLI that opened the home itself, no server running) keeps
+      // its scopes: a network request can never set that binding.
+      const local = await call(
+        "/api/v1/tokens",
+        { method: "POST", body: JSON.stringify({ name: "ok", scopes: ["read"] }) },
+        { trustedLocal: true },
+      );
+      expect(local.status).toBe(201);
+    } finally {
+      await app.close();
+      await daemon.close();
+    }
+  });
+
+  it("the CLI says what to do when the running server refuses a command, and runs it with the server stopped", async () => {
+    const home = scratch(".vpc-try-");
+    const env = { VIEWPORT_CONSOLE_HOME: home };
+    let stop: () => void = () => {};
+    const out = io({
+      env,
+      consoleOptions: { network: inProcessNetwork(), identityVault: memoryVault(), port: 0, webRoot: false },
+      untilSignal: () => new Promise<void>((r) => (stop = r)),
+    });
+    const running = runCli(["--no-pair", "--no-open"], out);
+    await until(() => out.lines.some((l) => l.startsWith("Sign in:")) || undefined);
+    const refused = io({ env });
+    expect(await runCli(["tokens", "add", "x", "--scopes", "read"], refused)).not.toBe(0);
+    expect(refused.errors.join(" ")).toMatch(/The CLI's token can only read in this home.*session `serve` opened/);
+    stop();
+    expect(await running).toBe(0);
+    const offline = io({ env, consoleOptions: { network: inProcessNetwork(), identityVault: memoryVault() } });
+    expect(await runCli(["tokens", "add", "x", "--scopes", "read"], offline)).toBe(0);
+    expect(offline.lines[0]).toMatch(/^vct_/);
   });
 });
 

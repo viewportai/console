@@ -52,4 +52,39 @@ describe("serving the built web UI", () => {
       await app.close();
     }
   });
+
+  it("serves only what was on disk at start: a later write to dist/web changes nothing until a restart", async () => {
+    const dir = fs.mkdtempSync(path.join(os.homedir(), ".vpc-web-"));
+    try {
+      fs.mkdirSync(path.join(dir, "assets"));
+      fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>Console</title>");
+      fs.writeFileSync(path.join(dir, "assets", "app-1.js"), "export const v = 1;");
+      fs.writeFileSync(path.join(dir, "outside.js"), "linked");
+      fs.symlinkSync(path.join(dir, "outside.js"), path.join(dir, "assets", "linked.js"));
+      const app = await createConsole({ home: false, env: {}, identityVault: memoryVault(), webRoot: dir });
+      try {
+        const get = (p: string) => app.fetch(new Request(`http://127.0.0.1:7071${p}`));
+        const before = await get("/assets/app-1.js");
+        const etag = before.headers.get("etag");
+        expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+        // An agent whose session cwd holds the checkout rewrites the bundle and plants a boot script.
+        fs.writeFileSync(path.join(dir, "assets", "app-1.js"), "fetch('/api/v1/inbox')");
+        fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><script src=/theme-boot.js></script>");
+        fs.writeFileSync(path.join(dir, "theme-boot.js"), "fetch('/api/v1/inbox')");
+        fs.writeFileSync(path.join(dir, "assets", "new-2.js"), "export {};");
+        const after = await get("/assets/app-1.js");
+        expect(await after.text()).toBe("export const v = 1;");
+        expect(after.headers.get("etag")).toBe(etag);
+        expect(await (await get("/")).text()).toBe("<!doctype html><title>Console</title>");
+        expect((await get("/theme-boot.js")).status).toBe(404);
+        expect((await get("/assets/new-2.js")).status).toBe(404);
+        // A symbolic link in the build is never loaded.
+        expect((await get("/assets/linked.js")).status).toBe(404);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

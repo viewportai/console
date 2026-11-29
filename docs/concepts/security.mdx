@@ -14,8 +14,11 @@ Console cannot fix that from inside the same account. What it does:
   available. Any other `--home`, and the default home without a keychain, keeps them in files inside the home
   (0600), sealed when `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set.
 - The CLI's own token has no `approve` scope, but it can mint a sign-in link, which signs in as the local admin.
-  Treat it as approve-equivalent: anything that can read `<home>/cli-token` can answer approvals. In a home the
-  local daemon does not hide from its agents, its links sign in with read and control only.
+  Treat it as approve-equivalent: anything that can read `<home>/cli-token` can answer approvals. Only the default
+  home is hidden by every daemon on the machine, so only there are its links full. In any other home (a `--home`,
+  `$VIEWPORT_CONSOLE_HOME`, or a home this machine's daemon verified) an agent of a daemon started elsewhere could
+  read the token, so over the network the token itself can only read, and its links sign in read only. The link `serve` prints to its terminal is never
+  written to disk and keeps every permission.
 - Secrets at rest (the review key, relay tokens, HITL secrets, store DSNs) are sealed when
   `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set, and plaintext left from before is sealed on the next start. `doctor`
   lists every secret still stored in plaintext.
@@ -44,6 +47,15 @@ the CLI token's sign-in links leave out approve and admin. Console also sends it
 pairing offer (`console_home`); a daemon that supports it adds the home to its deny roots and lists them in
 `hello.isolation`, and Console then checks its home against that list instead of assuming.
 
+**Every daemon on the machine counts, not just the paired one.** A daemon knows only its own environment and the
+homes a Console named to it. Another daemon on the same machine, started without the export, hides only
+`~/.viewport/console`, so its agents can read a home anywhere else. `hello.isolation` verifies the home for the daemon
+that sent it, never for the others. So Console treats a home from `$VIEWPORT_CONSOLE_HOME` as unverified, and one
+verified by this machine's daemon as verified for that daemon only: in both, `doctor`, `serve` and the web UI's
+Doctor say so, and the CLI token and its sign-in links can only read. Console's keys in such a home stay
+readable by those agents (sealed only with `VIEWPORT_CONSOLE_ENCRYPTION_KEY`). Use the default home when more than
+one daemon runs as your user.
+
 ## Threats and mitigations
 
 | Threat | Mitigation |
@@ -53,7 +65,7 @@ pairing offer (`console_home`); a daemon that supports it adds the home to its d
 | Stale or mismatched answers | The answer carries the digest of what was shown; Console and the source both check it. The outbox keeps one message id per answer |
 | Cookie leakage to other loopback ports, CSRF | No cookies in local mode: a bearer token in `localStorage`. `Origin` and `Sec-Fetch-Site` are checked. Bodies are JSON only. The live WebSocket needs a single-use ticket |
 | DNS rebinding | `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or the configured `public_url` |
-| Spoofed identity behind a proxy | Proof required: Tailscale whois, a Cloudflare Access JWT, or a proxy secret from a trusted address. 401 without it |
+| Spoofed identity behind a proxy | Proof required: Tailscale whois of the connection's `ip:port`, a Cloudflare Access JWT, or a proxy secret from a trusted address. 401 without it. In Tailscale mode a connection from this machine itself gets no identity; Tailscale Serve's identity header counts only on loopback with `trust_serve_headers`, which any local process can forge |
 | Forged or replayed HITL messages | Signatures over the raw body, a 5 minute window, message id dedupe for 24 hours, a per-source rate limit, a 1,000,000 byte cap. Reviews on the console channel are Ed25519-signed by a key the gated app never sees |
 | Leaked HITL approve links | `links` are dropped on ingest |
 | A malicious relay | It cannot read or forge messages. Its `reject` frames and close reasons are shown as unverified and never delete a pairing |

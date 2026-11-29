@@ -50,4 +50,7 @@ The first version of Viewport Console. Nothing is published yet.
 - **Interrupt depends on the program in the terminal.** Interrupt sends Ctrl-C through the session's PTY, so what
   stops depends on the shell and program running there (macOS's bundled bash 3.2 behaves differently from newer
   shells). Use stop to end a session for certain.
+- **Some tests make throwaway homes in your home directory.** Console refuses a home under the temp directory, so
+  tests that exercise real homes create `~/.vpc-*` and `~/.vpd-*` directories and delete them when
+  they finish. An interrupted run can leave one behind; it holds only test keys and is safe to delete.
 - Security-relevant limits are listed in [SECURITY.md](SECURITY.md#known-limits).

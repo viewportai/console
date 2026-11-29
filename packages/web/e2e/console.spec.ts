@@ -91,6 +91,13 @@ test("answers a daemon approval from the inbox with the keyboard, and the receip
   await openRow(page, file);
   const detail = page.getByTestId("inbox-detail");
   await expect(detail.getByTestId("args")).toContainText(file);
+  // The daemon's whole fingerprint, in groups of 4 as on the Daemons screen, not a prefix a look-alike could share.
+  const { daemons: paired } = await control<{ daemons: { laptop: string } }>("/state");
+  const [prefix, rest] = paired.laptop.split("_") as [string, string];
+  const groups = rest.match(/.{1,4}/g)!;
+  await expect(detail.getByTestId("daemon-fingerprint")).toHaveText(
+    [`${prefix}_${groups[0]}`, ...groups.slice(1)].join(" "),
+  );
   await expect(page).toHaveTitle(/^\(\d+\) Inbox/);
   await page.getByLabel("Reason (optional, kept in the receipt)").fill("e2e approve");
   await page.locator("body").click({ position: { x: 5, y: 5 } });

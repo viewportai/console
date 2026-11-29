@@ -276,7 +276,7 @@ describe("API parameters and branches", () => {
       const report = (await doctor.json()) as { warnings: string[]; identity_storage: string };
       if (report.identity_storage === "file") expect(report.warnings[0]).toContain("identity.json");
       // A --home the daemon does not hide (not the default, not $VIEWPORT_CONSOLE_HOME): doctor says how to fix it.
-      expect(report.warnings.at(-1)).toContain(`export VIEWPORT_CONSOLE_HOME=${doctorHome}`);
+      expect(report.warnings.join(" ")).toContain(`export VIEWPORT_CONSOLE_HOME=${doctorHome}`);
       expect(report).toMatchObject({ home_coverage: "unprotected" });
       tc.app.services.registry.update(daemon.daemon_id, { child_isolation: "none" });
       const doc2 = await admin.doctor();

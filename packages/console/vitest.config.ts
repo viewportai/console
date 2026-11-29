@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     testTimeout: 20_000,
+    // Test daemons register their homes in a temp registry, never the owner's ~/.viewport/daemon-homes.
+    globalSetup: ["test/support/daemon-homes-setup.ts"],
     coverage: {
       provider: "v8",
       include: ["src/**"],

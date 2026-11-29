@@ -50,7 +50,10 @@ export const ConfigFile = z
       .object({
         mode: z.enum(["local", "tailscale", "cloudflare-access", "header"]),
         default_role: Role.optional(),
-        tailscale: z.object({ socket: z.string().optional() }).strict().optional(),
+        tailscale: z
+          .object({ socket: z.string().optional(), trust_serve_headers: z.boolean().optional() })
+          .strict()
+          .optional(),
         cloudflare_access: z.object({ team: z.string(), audience: z.string() }).strict().optional(),
         header: z
           .object({

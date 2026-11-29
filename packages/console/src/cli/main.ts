@@ -9,7 +9,7 @@ import { type ConsoleApp, type ConsoleOptions, createConsole } from "../console.
 import { isConsoleError } from "../errors.js";
 import { formatFingerprint } from "../pairing/keys.js";
 import { readPrivateFile, resolveHome, writePrivateFile } from "../store/home.js";
-import { unprotectedHomeMessage } from "../store/home-guard.js";
+import { CLI_LINKS_CAPPED } from "../store/home-guard.js";
 import { forgetKeychain } from "../store/identity.js";
 
 /** Where the CLI writes: injectable so tests capture output. */
@@ -125,6 +125,22 @@ interface ServerFile {
   pid: number;
 }
 
+/** `doctor`'s one-line summary of what hides Console's home from agents. */
+function coverageLine(report: Record<string, unknown>): string {
+  switch (report.home_coverage) {
+    case "memory":
+      return "in memory (nothing on disk)";
+    case "default":
+      return "default home (every daemon on this machine hides it)";
+    case "env":
+      return "unverified ($VIEWPORT_CONSOLE_HOME; daemons started without the export do not hide it)";
+    case "daemon":
+      return "verified by this machine's daemon only (other daemons do not hide it)";
+    default:
+      return report.home_coverage_verified ? "unprotected (this machine's daemon does not hide it)" : "unprotected";
+  }
+}
+
 const CLI_SCOPES: Scope[] = ["read", "control", "admin"];
 
 /** The CLI's own token (`home/cli-token`, 0600, never `approve`, DESIGN 3.5), recreated if the database lost it. */
@@ -166,10 +182,13 @@ async function clientFor(
   const app = await createConsole({ home, env: io.env, ...(io.consoleOptions ?? {}) });
   const cli = await cliToken(app, home);
   const base = app.url;
+  // No server runs: this process opened the home itself, which needs write access no sandboxed agent of another daemon
+  // has, so its requests are trusted and the CLI token keeps its full scopes (never through the network).
   const client = new ConsoleClient({
     url: base,
     token: cli,
-    fetch: ((input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init))) as typeof fetch,
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+      app.fetch(new Request(input, init), { trustedLocal: true })) as typeof fetch,
   });
   return { client, close: () => app.close(), running: false };
 }
@@ -317,6 +336,8 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
             io.out(`auth              ${report.auth_mode}`);
             io.out(`identity storage  ${report.identity_storage}`);
             io.out(`secrets encrypted ${report.secrets_encrypted}`);
+            io.out(`home coverage     ${coverageLine(report)}`);
+            io.out(`cli token         ${report.cli_token === "full" ? "full" : "read only (and the links it mints)"}`);
             for (const w of report.warnings as string[]) io.err(`warning: ${w}`);
           });
           return 0;
@@ -443,17 +464,14 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
           io.err(`Could not pair the local daemon: ${(error as Error).message}`);
       }
     }
-    // A home the local daemon does not hide (DESIGN 11 row 1), whether or not a daemon was paired just now.
-    if (!app.services.homeGuard.covered())
-      io.err(
-        `warning: ${refusedHome ? "" : `${unprotectedHomeMessage(home)} `}Until then, sign-in links from the CLI give read and control only.`,
-      );
-    // Later, a reconnect of this machine's daemon that no longer hides the home says so here too.
-    app.services.homeGuard.onChange((coverage) => {
-      if (coverage === "unprotected")
-        io.err(
-          `warning: ${unprotectedHomeMessage(home, true)} Until then, sign-in links from the CLI give read and control only.`,
-        );
+    // A home not every daemon hides (DESIGN 11 row 1), whether or not a daemon was paired just now. The refusal
+    // above already said why the home is unprotected; the cap on CLI links still follows.
+    if (!app.services.homeGuard.hiddenFromEveryDaemon())
+      io.err(`warning: ${refusedHome ? CLI_LINKS_CAPPED : app.services.homeGuard.warning()}`);
+    // Later, a reconnect of this machine's daemon that changes its word says so here too.
+    app.services.homeGuard.onChange(() => {
+      const warning = app.services.homeGuard.warning();
+      if (warning) io.err(`warning: ${warning}`);
     });
     // Sources are only ever added explicitly (`sources add`, console.yaml): serve never registers anything from the
     // current folder, where an agent could plant a symlink to a directory that holds keys.

@@ -31,6 +31,8 @@ export interface Principal {
    * sign-in links, which makes it approve-equivalent: part of the same-OS-user boundary (DESIGN 11 row 1).
    */
   localCli?: true;
+  /** The CLI's token, capped to read because the home is not one every daemon hides (DESIGN 11 row 1). */
+  cliCapped?: true;
 }
 
 /** The scopes a role carries. */

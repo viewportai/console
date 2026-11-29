@@ -35,20 +35,51 @@ These are known and deliberate, or not fixed yet. Each says what to do about it.
   do not trust at all, run them as a separate OS user or in a container, or run Console on another machine.
 - **Home protection depends on the daemon's sandbox.** Agents are kept out of Console's home only by the daemon's
   OS sandbox (`sandbox-exec` on macOS, bubblewrap on Linux; without a working one the daemon starts no session),
-  and only for a home the daemon knows: `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` in the daemon's
-  environment, or a home Console named when pairing locally. Use the default home, or
+  and only for a home that daemon knows: `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` in that daemon's
+  environment, or a home Console named when pairing with it locally. Use the default home, or
   `export VIEWPORT_CONSOLE_HOME=<dir>` for the daemon and Console both, and check `viewport-console doctor`.
-- **A daemon without `hello.isolation` cannot be checked.** With such a daemon, Console assumes a home in its own
-  `VIEWPORT_CONSOLE_HOME` is also in the daemon's, and says so. Run a daemon that lists its deny roots, and start
-  it from the same shell as Console.
-- **The CLI token is approve-equivalent.** `<home>/cli-token` can mint a sign-in link with every permission, in a
-  home the daemon hides. Treat that file like a password; it is 0600. In a home the daemon does not hide, its links
-  give read and control only.
+- **Console's code must not live where agents can write.** No daemon protects Console's install from agent writes
+  yet (only its home from reads). An agent whose session working directory contains Console's checkout or package,
+  or that can otherwise write it, can change `dist/` or `node_modules`, and Console runs that code on its next start
+  (and so does any CLI or Python environment you run from there). Keep Console's install outside every session's
+  working directory: start sessions in a separate folder, never in Console's checkout. Console reads its web UI into
+  memory at start, so such a write changes nothing served until a restart. `doctor` names the install and says it
+  is unprotected.
+- **Only the default home is hidden from every daemon.** Each daemon hides the homes it knows; another daemon on
+  the same machine, started without the export, hides only `~/.viewport/console`. Its agents can read a Console home
+  anywhere else: the CLI token and Console's keys (identity, review key) unless `VIEWPORT_CONSOLE_ENCRYPTION_KEY`
+  seals them. A verification by one daemon (`hello.isolation`) covers that daemon only. Console therefore calls a
+  home from `$VIEWPORT_CONSOLE_HOME` unverified and caps the CLI token there, but it cannot keep those agents from
+  reading the keys. When more than one daemon runs as your user, use the default home. A sandboxed agent can still
+  list `~/.viewport` and see the names of the homes there, not their contents.
+- **A daemon without `hello.isolation` cannot be checked.** With such a daemon, Console cannot tell whether a home in
+  its own `VIEWPORT_CONSOLE_HOME` is also in the daemon's, and says so (`doctor`: unverified). Run a daemon that
+  lists its deny roots, and start it from the same shell as Console.
+- **The CLI token is approve-equivalent only in the default home.** `<home>/cli-token` can mint a sign-in link with
+  every permission there. Treat that file like a password; it is 0600. In any other home an agent of some daemon may
+  read it, so over the network the token itself can only read: no control (which would start sessions and type
+  into terminals on every paired daemon, remote ones included), no approve, no admin (tokens, users, pairing,
+  daemon labels, signing people out), and its sign-in links read only. The link `serve` prints to its terminal is
+  never written to disk and keeps every permission: act from that session, or use the default home. With Console
+  stopped, the CLI opens the home itself and keeps the token's full scopes; that takes write access to the home,
+  which a sandboxed agent of another daemon does not have unless its working directory contains the home. `up`
+  prints no link, so with `up` in another home nobody gets approve until someone signs in through `serve`.
+- **A daemon names itself.** Unless you set a label on the Daemons screen, the name an inbox item shows for a
+  daemon is the daemon's own choice, so a paired daemon can call itself anything, including another daemon's name.
+  The inbox shows the daemon's full fingerprint next to the name: compare it with the Daemons screen before
+  approving something that matters, or label your daemons. Pair only daemons whose fingerprint you checked.
 - **A relay operator sees metadata.** Traffic through a relay is end-to-end encrypted, but the operator sees hub
   ids, message sizes and timing. Pair over Direct, or run your own relay, if that matters.
 - **Proxy sign-in is tested against local fakes.** The Tailscale, Cloudflare Access and header modes are tested
-  against local stand-ins, not live proxies. Check sign-in, and that a request without the proxy is refused, in
-  your own deployment before relying on it.
+  against local stand-ins (a fake tailscaled LocalAPI, a local JWKS), not live proxies; Tailscale Serve in
+  particular has not been run live. Check sign-in, and that a request without the proxy is refused, in your own
+  deployment before relying on it.
+- **Tailscale mode does not prove callers on the same host.** Console refuses an identity to a connection from this
+  machine's own addresses (whois would name the node's owner), so local agents cannot sign in by connecting to the
+  tailnet address. With Tailscale Serve, requests arrive on loopback and carry `Tailscale-User-Login`, which Console
+  trusts only with `auth.tailscale.trust_serve_headers: true`; any local process can send that header, so with it
+  on, an agent on the host can sign in as any configured user. Bind Console to the tailnet address where agents run,
+  and keep Serve for hosts that run nothing untrusted.
 - **Tailscale tagged devices share one login.** Tagged devices (servers, CI runners) resolve to `tagged-devices`,
   so with `auth.default_role` every tagged machine gets that role. Do not set `default_role` in Tailscale mode;
   list users explicitly.

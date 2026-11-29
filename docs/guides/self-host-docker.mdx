@@ -26,6 +26,11 @@ export VIEWPORT_CONSOLE_ENCRYPTION_KEY="$(cat /run/secrets/console-key)"
 node packages/console/dist/cli/bin.js serve --host 127.0.0.1 --port 7071 --no-open --no-pair
 ```
 
+This is the Tailscale Serve layout (`tailscale serve --bg 7071` on the same host): requests reach Console on
+loopback, so it also needs `auth.tailscale.trust_serve_headers: true` in `/data/console.yaml`, and then any process
+on the host can claim a user. Run it this way only on a host with no agents; otherwise bind the tailnet address
+instead. See [proxy auth](./proxy-auth#tailscale).
+
 Inside a container the proxy usually runs alongside it. When Console must bind a non-loopback address inside the
 container, use a proxy mode: Console refuses a non-loopback bind in `local` mode.
 

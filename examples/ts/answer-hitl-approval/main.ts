@@ -67,6 +67,8 @@ try {
   const { token } = await app.tokens.create("finance-bot", ["read", "approve"]);
   const vc = await connect({ url: listening.url, token });
   for await (const item of vc.inbox.watch()) {
+    // Answer only this gate's refund; any other item (another gate, daemon or tool) waits for a person.
+    if (item.source.id !== added.source.id || item.action.tool_name !== "issue_refund") continue;
     console.log(
       `${item.source.name}: ${item.action.tool_name}`,
       JSON.stringify(item.action.args),

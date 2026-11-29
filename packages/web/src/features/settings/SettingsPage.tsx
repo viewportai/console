@@ -825,6 +825,24 @@ function Identity() {
   );
 }
 
+/** What hides Console's home from agents, in plain words (doctor's `home_coverage`). */
+function coverageText(report: Record<string, unknown>): string {
+  switch (report.home_coverage) {
+    case "memory":
+      return "Nothing on disk (in-memory Console)";
+    case "default":
+      return "Yes: the default home, which every daemon on this machine hides";
+    case "env":
+      return "Unverified: set by $VIEWPORT_CONSOLE_HOME, and a daemon started without that export does not hide it";
+    case "daemon":
+      return "Verified by this machine's daemon only: other daemons on this machine do not hide it";
+    case "unprotected":
+      return "No: agents can read Console's keys and its CLI token";
+    default:
+      return String(report.home_coverage ?? "unknown");
+  }
+}
+
 function Doctor() {
   const { client } = useApp();
   const doctor = useQuery({ queryKey: qk.doctor, queryFn: () => client.doctor() });
@@ -859,6 +877,22 @@ function Doctor() {
             <KV label="Home">
               <span className="font-mono text-[12.5px]">{String(doctor.data.home ?? "in memory")}</span>
             </KV>
+            <KV label="Home hidden from agents">
+              <span data-testid="home-coverage">{coverageText(doctor.data)}</span>
+            </KV>
+            <KV label="The CLI's token">
+              {doctor.data.cli_token === "read"
+                ? "read only, and the links it mints (act in the session serve opened)"
+                : "full"}
+            </KV>
+            {typeof doctor.data.install_root === "string" && (
+              <KV label="Console install">
+                <span data-testid="install-root">
+                  <span className="font-mono text-[12.5px]">{doctor.data.install_root}</span>
+                  {doctor.data.install_protected ? "" : " (not protected from agent writes)"}
+                </span>
+              </KV>
+            )}
             <KV label="Identity storage">{String(doctor.data.identity_storage)}</KV>
             <KV label="Secrets encrypted at rest">
               {doctor.data.secrets_encrypted ? "yes" : "no (set VIEWPORT_CONSOLE_ENCRYPTION_KEY)"}

@@ -1,10 +1,9 @@
-import fs from "node:fs";
 import path from "node:path";
 import { jsonl } from "@viewportai/core/store";
 import { toTrajectory } from "@viewportai/daemon";
 import type { EventRecord, SessionEvent } from "@viewportai/daemon/protocol";
 import { type Context, Hono } from "hono";
-import { LIMITED_SIGN_IN, LOCAL_USER } from "../auth/auth.js";
+import { CLI_CAPPED_SCOPES, LOCAL_USER } from "../auth/auth.js";
 import {
   type ConsoleRole,
   type Principal,
@@ -22,15 +21,17 @@ import { isoNow } from "../clock.js";
 import type { ConsoleServices } from "../console.js";
 import { ConsoleError, isConsoleError, isDaemonRefusal, toConsoleError } from "../errors.js";
 import type { InboxStatus } from "../inbox/item.js";
+import { installRoot } from "../install-root.js";
 import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
 import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
 import type { SourceInput, SourceKind } from "../sources/registry.js";
-import { unprotectedHomeMessage } from "../store/home-guard.js";
+import { CLI_LINKS_CAPPED, CLI_TOKEN_CAPPED } from "../store/home-guard.js";
 import { plaintextSecrets } from "../store/secrets-audit.js";
 import { RunSource } from "../trajectories/store.js";
 import { utf8Length } from "../util/encoding.js";
 import { checkHost, checkOrigin, SECURITY_HEADERS } from "./security.js";
+import type { WebFile } from "./web-bundle.js";
 
 type Env = { Variables: { principal: Principal } };
 
@@ -48,6 +49,25 @@ export function remoteAddressOf(env: unknown): string | undefined {
   const e = env as { incoming?: { socket?: { remoteAddress?: string } }; remoteAddress?: string } | undefined;
   return e?.incoming?.socket?.remoteAddress ?? e?.remoteAddress;
 }
+
+/** The TCP peer's port, from the same bindings (`{ remotePort }` for an embedding host). */
+export function remotePortOf(env: unknown): number | undefined {
+  const e = env as { incoming?: { socket?: { remotePort?: number } }; remotePort?: number } | undefined;
+  const port = e?.incoming?.socket?.remotePort ?? e?.remotePort;
+  return typeof port === "number" && Number.isInteger(port) && port > 0 ? port : undefined;
+}
+
+/**
+ * The connection as a proxy proof sees it: headers, peer address and port. `trustedLocal` is set only by code in this
+ * process that passes `{ trustedLocal: true }` as the fetch bindings (the CLI that opened the home itself); a network
+ * request can never set it.
+ */
+const proxyRequest = (c: Context<Env>) => ({
+  headers: c.req.raw.headers,
+  remoteAddress: remoteAddressOf(c.env),
+  remotePort: remotePortOf(c.env),
+  trustedLocal: (c.env as { trustedLocal?: unknown } | undefined)?.trustedLocal === true,
+});
 
 const errorResponse = (error: unknown): Response => {
   const e = toConsoleError(error);
@@ -87,7 +107,16 @@ const int = (value: string | undefined, fallback: number, min = 0, max = Number.
 export function createApp(s: ConsoleServices): Hono<Env> {
   const app = new Hono<Env>();
 
-  app.onError((error) => errorResponse(error));
+  // A capped CLI token refused something beyond reading: say why and what to do instead of a bare "needs admin".
+  app.onError((error, c) =>
+    errorResponse(
+      c.get("principal")?.cliCapped && isConsoleError(error, "console.forbidden")
+        ? new ConsoleError("console.forbidden", CLI_TOKEN_CAPPED, {
+            details: { ...(error as ConsoleError).details, reason: "cli_token_capped" },
+          })
+        : error,
+    ),
+  );
   app.notFound((c) => {
     if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/hooks/"))
       return errorResponse(new ConsoleError("console.not_found", "No such route."));
@@ -159,9 +188,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   const sessionProbes = new Map<string, number[]>();
   app.get("/api/v1/session", async (c) => {
     checkOrigin(c.req.raw.headers, s.origins);
-    const principal = await s.auth
-      .authenticate({ headers: c.req.raw.headers, remoteAddress: remoteAddressOf(c.env) })
-      .catch(() => undefined);
+    const principal = await s.auth.authenticate(proxyRequest(c)).catch(() => undefined);
     // Only signed-out probes are limited, per peer address. Behind a proxy every user shares the proxy's address,
     // so a signed-in user is never counted against it.
     if (!principal) {
@@ -187,10 +214,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   app.use("/api/v1/*", async (c, next) => {
     if (c.req.path === "/api/v1/session") return next();
     checkOrigin(c.req.raw.headers, s.origins);
-    const principal = await s.auth.authenticate({
-      headers: c.req.raw.headers,
-      remoteAddress: remoteAddressOf(c.env),
-    });
+    const principal = await s.auth.authenticate(proxyRequest(c));
     if (!principal) throw new ConsoleError("console.unauthorized", "Sign in, or send a bearer token.");
     // Every route reads something: a token without `read` may only ask who it is or sign out.
     if (!["/api/v1/me", "/api/v1/logout"].includes(c.req.path)) requireScope(principal, "read");
@@ -226,24 +250,34 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   app.post("/api/v1/login/links", async (c) => {
     // A sign-in link opens a full admin session, `approve` included: only a principal that already holds
     // `approve`, or the local CLI's own token (approve-equivalent by the same-OS-user boundary), may mint one.
-    const p = admin(c);
+    const p = who(c);
+    // The CLI's token in a home not every daemon hides holds only read: its links read too, never more than it.
+    if (p.cliCapped) {
+      const token = await s.auth.mintSignIn({ scopes: CLI_CAPPED_SCOPES });
+      return c.json(
+        {
+          url: `${s.config.public_url ?? new URL(c.req.url).origin}/login#t=${token}`,
+          scopes: CLI_CAPPED_SCOPES,
+          warning: s.homeGuard.warning() ?? CLI_LINKS_CAPPED,
+        },
+        201,
+      );
+    }
+    admin(c);
     if (!p.scopes.has("approve") && !p.localCli)
       throw new ConsoleError("console.forbidden", "Minting a sign-in link needs the approve permission.", {
         details: { needs: "approve" },
       });
-    // The CLI token is approve-equivalent only while local agents cannot read it. In a home the daemon does not hide
-    // (DESIGN 11 row 1), its links sign in without approve or admin: read and control only.
-    const capped = !p.scopes.has("approve") && !s.homeGuard.covered();
-    const token = await s.auth.mintSignIn(capped ? { scopes: LIMITED_SIGN_IN } : {});
+    // The CLI token is approve-equivalent only while no local agent can read it. Only the default home is hidden by
+    // every daemon on this machine (DESIGN 11 row 1): a home in $VIEWPORT_CONSOLE_HOME, or one this machine's daemon
+    // verified, is still readable by agents of a daemon started elsewhere. Its links read only (here, a trusted
+    // in-process CLI; over the network the token is capped above).
+    const capped = !p.scopes.has("approve") && !s.homeGuard.hiddenFromEveryDaemon();
+    const token = await s.auth.mintSignIn(capped ? { scopes: CLI_CAPPED_SCOPES } : {});
     return c.json(
       {
         url: `${s.config.public_url ?? new URL(c.req.url).origin}/login#t=${token}`,
-        ...(capped
-          ? {
-              scopes: LIMITED_SIGN_IN,
-              warning: `${unprotectedHomeMessage(s.home!, s.homeGuard.verified())} Until then, sign-in links from the CLI give read and control only, not approve or admin.`,
-            }
-          : {}),
+        ...(capped ? { scopes: CLI_CAPPED_SCOPES, warning: s.homeGuard.warning() ?? CLI_LINKS_CAPPED } : {}),
       },
       201,
     );
@@ -826,9 +860,12 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   );
 
   app.get("/api/v1/doctor", (c) => {
-    admin(c);
+    // A capped CLI token may still diagnose: everything doctor reports is in the home it can already read.
+    if (who(c).cliCapped) unscoped(c);
+    else admin(c);
     const daemons = s.registry.list();
     const plaintext = plaintextSecrets(s.db, s.home, s.identityVault);
+    const install = installRoot();
     return c.json({
       home: s.home,
       auth_mode: s.auth.mode,
@@ -837,6 +874,8 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       plaintext_secrets: plaintext,
       daemons_without_isolation: daemons.filter((d) => d.child_isolation === "none").map((d) => d.daemon_id),
       home_coverage: s.homeGuard.coverage(),
+      install_root: install ?? null,
+      install_protected: false,
       warnings: [
         ...(plaintext.length > 0
           ? [
@@ -854,18 +893,29 @@ export function createApp(s: ConsoleServices): Hono<Env> {
             (d) =>
               `${d.label ?? d.name ?? d.daemon_id} reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key. Run agents as a separate OS user or in a container.`,
           ),
-        ...(s.homeGuard.covered()
-          ? []
-          : [
-              `${unprotectedHomeMessage(s.home!, s.homeGuard.verified())} Until then, sign-in links from the CLI give read and control only.`,
-            ]),
+        ...(s.homeGuard.warning() ? [s.homeGuard.warning()!] : []),
+        ...(install ? [installWarning(install)] : []),
+        ...(s.auth.mode === "tailscale" && s.config.auth.tailscale?.trust_serve_headers === true
+          ? [
+              "auth.tailscale.trust_serve_headers is on: any process on this machine that connects to Console over loopback can send Tailscale-User-Login and sign in as any user in console.yaml. Use it only on a host where no agents or other untrusted processes run; otherwise bind Console to the tailnet address and leave it off.",
+            ]
+          : []),
       ],
+      home_coverage_verified: s.homeGuard.verified(),
+      cli_token: s.homeGuard.hiddenFromEveryDaemon() ? "full" : "read",
       checked_at: isoNow(s.clock),
     });
   });
 
   return app;
 }
+
+/**
+ * No daemon protects Console's code from agent writes yet (only its home from reads), so `doctor` always says where
+ * the install is and what follows.
+ */
+export const installWarning = (root: string): string =>
+  `Console's install (${root}) is not protected from agent writes: no daemon denies them yet. An agent whose session working directory contains it, or that can otherwise write it, can change Console's code, and Console runs that code on its next start. Keep Console's install outside every session's working directory (start sessions in a separate folder, never in Console's checkout).`;
 
 const WEB_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -889,8 +939,8 @@ const WEB_ROOT_FILES = new Set(["index.html", "favicon.svg", "theme-boot.js", "r
  * `no-cache`, so a reload always learns the current chunk names.
  */
 function serveWeb(s: ConsoleServices, urlPath: string): Response {
-  const root = s.webRoot;
-  if (!root)
+  const web = s.web;
+  if (!web)
     return new Response("Viewport Console API. The web UI is not built.", {
       status: 404,
       headers: { "content-type": "text/plain; charset=utf-8" },
@@ -907,21 +957,22 @@ function serveWeb(s: ConsoleServices, urlPath: string): Response {
   // Only build output can be a missing file: hashed chunks under /assets/ and the few files at the root. Every other
   // path is a client route, dots and all (inbox keys look like `d.dmn_abc.apr_123`).
   const wantsFile = segments[0] === "assets" || (segments.length === 1 && WEB_ROOT_FILES.has(rel));
-  const file = path.join(root, rel);
-  const inside = path.relative(root, file);
-  const safe = !inside.startsWith("..") && !path.isAbsolute(inside);
-  if (safe && rel !== "" && fs.existsSync(file) && fs.statSync(file).isFile()) {
-    return new Response(fs.readFileSync(file), {
-      headers: {
-        "content-type": WEB_TYPES[path.extname(file)] ?? "application/octet-stream",
-        "cache-control": segments[0] === "assets" ? "public, max-age=31536000, immutable" : "no-cache",
-        "x-content-type-options": "nosniff",
-      },
-    });
-  }
+  const file = rel === "" ? undefined : web.get(rel);
+  if (file) return webFile(rel, file, segments[0] === "assets" ? "public, max-age=31536000, immutable" : "no-cache");
   if (wantsFile) return notFound();
-  return new Response(fs.readFileSync(path.join(root, "index.html")), {
-    headers: { "content-type": WEB_TYPES[".html"] ?? "text/html; charset=utf-8", "cache-control": "no-cache" },
+  const index = web.get("index.html");
+  return index ? webFile("index.html", index, "no-cache") : notFound();
+}
+
+/** A file from the in-memory web UI, with its sha256 as a strong ETag. */
+function webFile(rel: string, file: WebFile, cacheControl: string): Response {
+  return new Response(file.body, {
+    headers: {
+      "content-type": WEB_TYPES[path.extname(rel)] ?? "application/octet-stream",
+      "cache-control": cacheControl,
+      etag: `"${file.sha256}"`,
+      "x-content-type-options": "nosniff",
+    },
   });
 }
 

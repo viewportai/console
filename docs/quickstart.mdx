@@ -29,24 +29,32 @@ alias viewport-daemon="node $DAEMON/dist/cli/bin.js"
 
 Throwaway homes keep an existing setup untouched: `VIEWPORT_HOME` is the daemon's home (Console reads it too, to
 find the daemon on this machine), and `VIEWPORT_CONSOLE_HOME` is Console's. Export both before starting either: a
-daemon hides Console's home from its agents only where it knows to look, `~/.viewport/console` or
-`$VIEWPORT_CONSOLE_HOME` in its own environment, so this keeps agents from reading Console's keys and CLI token.
-(A `--home` the daemon does not hide makes Console warn and skip pairing this machine's daemon.) Console's home
-can't be inside the current folder either: agents work there and can write to it, so Console refuses it with
-`console.home_invalid`.
+daemon hides Console's home from its agents only where it knows to look, which is `~/.viewport/console`,
+`$VIEWPORT_CONSOLE_HOME` in its own environment, or a home Console named when pairing with it. So the daemon you
+start below hides both homes from its agents. (A `--home` the daemon does not hide makes Console warn and skip
+pairing this machine's daemon.) Console's home can't be inside the current folder either: agents work there and
+can write to it, so Console refuses it with `console.home_invalid`. The daemon's throwaway home sits under
+`~/.viewport`, which no daemon ever allows as a session's working directory or as a place agents may write.
+
+The export protects these homes from the daemon started here, not from daemons you already run: those were started
+without it, so their agents can read `~/vpc-try` (Console's keys and CLI token) and `~/.viewport/vpd-try` (this
+daemon's owner token, identity and peers; `~/.viewport` keeps agents from writing there, not from reading). Do not leave untrusted agents running under other daemons while you try this, and
+delete both homes after (step 5). Because of this, in any home but the default, Console gives the CLI's sign-in
+links (`viewport-console open`) and the CLI's token itself read only, and you act in the session `serve` opens. The default
+home, `~/.viewport/console`, is the only one every daemon hides.
 
 ## 1. Start the daemon
 
 ```bash
-export VIEWPORT_HOME=~/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
+export VIEWPORT_HOME=~/.viewport/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
 viewport-daemon up --direct 127.0.0.1:0
-#  Started the daemon (pid 13405); log /Users/you/vpd-try/daemon.log.
+#  Started the daemon (pid 13405); log /Users/you/.viewport/vpd-try/daemon.log.
 #  Daemon     running (pid 13405)
 #  ID         vpd_hvlyqpmxo46vq2yhw6btocyzs3
 #  Name       Mac
 #  Version    0.32.0
-#  Home       /Users/you/vpd-try
-#  Socket     /Users/you/vpd-try/daemon.sock
+#  Home       /Users/you/.viewport/vpd-try
+#  Socket     /Users/you/.viewport/vpd-try/daemon.sock
 #  Direct     ws://127.0.0.1:53804/v1/connect
 #  Relay      off
 #  Isolation  home
@@ -72,29 +80,41 @@ viewport-console serve --port 0
 #  Viewport Console  http://127.0.0.1:53817
 #  Paired this machine's daemon  Mac  vpd_hvly qpmx o46v q2yh w6bt ocyz s3  controller
 #  Undo: viewport-console daemons rm <id>, or run with --no-pair.
+#  warning: This machine's daemon verified that it hides Console's home (/Users/you/vpc-try) from its agents. ...
 #  Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.
 ```
 
 `--port 0` picks a free port too; the first line shows it. `serve` signs you in by opening your browser with a
-single-use link that lasts 10 minutes. With `--no-open` it prints the link instead
-(`Sign in: http://127.0.0.1:53817/login#t=...`). For another link later, run `viewport-console open` in a shell with
-the same export (add `--no-open` for a link to paste elsewhere). On start
+single-use link that lasts 10 minutes and carries every permission, approving included; it goes only to this
+terminal, never to disk. With `--no-open` it prints the link instead
+(`Sign in: http://127.0.0.1:53817/login#t=...`). The warning says that only this daemon confirmed it hides the home,
+so other daemons' agents could read it: for another link later, `viewport-console open` in a shell with the same
+export (add `--no-open` for a link to paste elsewhere) signs in read only. Approve in the session
+`serve` opened. On start
 Console reads the daemon's owner token (0600, owned by you), asks it over its local socket for a single-use offer,
 checks the offer's key against the daemon's `hello`, and redeems it. Console then holds a `controller` pairing,
 never the owner token. Node may also print an `ExperimentalWarning` for `node:sqlite`; it is harmless.
 
 ## 3. Watch a session live
 
-In a second shell (set the aliases and the same export again):
+In a second shell (set the aliases and the same export again), from a throwaway folder:
 
 ```bash
-viewport-daemon start command --cwd "$PWD" -- npm --version
+mkdir -p ~/vp-demo && cd ~/vp-demo
+viewport-daemon start command -- npm --version
 #  ses_01M8KTHACK1AYWEEMSAYC0K47W
 ```
 
-It prints the session id, and the session shows up live in Console's Sessions.
+A session's working directory defaults to the current one, and an agent can write anywhere under it. Never start
+sessions in Console's checkout: it holds the code Console runs (`dist/`, `node_modules`) and its web UI, so a
+session there could change what Console runs on its next start. `viewport-console doctor` names Console's install
+and says that no daemon protects it from agent writes yet.
 
-Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code installed.
+It prints the session id, and the session shows up live in Console's Sessions. A `command` session only streams
+its output: that runner never asks for approval. Approvals come from agent sessions, such as `claude-code` below.
+
+Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"`, run from your project (or
+`~/vp-demo`, never Console's checkout), needs Claude Code installed.
 Sandboxed sessions need their own login: run `claude setup-token`, then `viewport-daemon claude-token` and paste
 the token (or set `ANTHROPIC_API_KEY` for the daemon). Without one, the daemon says exactly that. When an agent asks
 to run a tool, the approval lands in the Inbox.
@@ -122,7 +142,7 @@ From Python, a HITL gate answered in Console: see [Answer HITL approvals](./guid
 ```bash
 viewport-console down    # or Ctrl-C in its shell
 viewport-daemon down
-rm -rf ~/vpc-try ~/vpd-try
+rm -rf ~/vpc-try ~/.viewport/vpd-try ~/vp-demo
 ```
 
 A home other than the default keeps Console's keys in files inside it, so deleting the folder removes

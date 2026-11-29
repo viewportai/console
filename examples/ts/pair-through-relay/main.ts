@@ -2,6 +2,9 @@
 // prints a link; Console shows both fingerprints in groups of 4, redeems the link over the relay, and streams a
 // session. The relay only routes ciphertext. Keyless: an in-process relay and a fake runner.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createConsole } from "@viewportai/console";
 import { connect } from "@viewportai/console/client";
 import { connectRelay } from "@viewportai/daemon/relay";
@@ -15,6 +18,8 @@ const offer = await hub.server.pair({ relayUrl: relay.url }); // what `viewport-
 // #endregion
 
 const app = await createConsole({ home: false });
+// The agent's own working folder: it may write anywhere under its cwd, so never Console's checkout.
+const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "vpc-agent-"));
 try {
   // #region confirm
   const preview = await app.daemons.preview(offer.link); // parsed locally, no network
@@ -33,7 +38,7 @@ try {
   const listening = await app.listen({ port: 0 });
   const { token } = await app.tokens.create("example", ["read", "control"]);
   const vc = await connect({ url: listening.url, token });
-  const session = await vc.sessions.start(paired.daemon.daemon_id, { runner: "agent", cwd: process.cwd() });
+  const session = await vc.sessions.start(paired.daemon.daemon_id, { runner: "agent", cwd: workdir });
   await until(async () => (await vc.sessions.get(session.daemon_id, session.id)).session.status === "exited");
   const { events } = await vc.sessions.events(session.daemon_id, session.id);
   const said = events.flatMap((e) => (e.event.type === "message" ? [e.event.content] : []));
@@ -47,6 +52,7 @@ try {
   await hub.close();
   await relay.close();
   await supervisor.close();
+  fs.rmSync(workdir, { recursive: true, force: true });
 }
 
 async function until(check: () => Promise<boolean>): Promise<void> {

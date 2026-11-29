@@ -25,14 +25,10 @@ from viewportai import hitl
 HERE = Path(__file__).parent
 CLI = HERE.parents[2] / "packages" / "console" / "dist" / "cli" / "bin.js"
 home = Path(tempfile.mkdtemp(prefix="vpc-example-", dir=Path.home()))  # Console refuses a home in the temp dir
-# VIEWPORT_CONSOLE_HOME, not --home: the home a local daemon hides from its agents, so the CLI's links can approve.
+# VIEWPORT_CONSOLE_HOME, not --home, so a daemon started from this environment would hide it from its agents. Only the
+# default home is hidden by every daemon, so here the CLI's own token can only read: the example signs in with the
+# link `serve` prints to its terminal, which is never written to disk, and acts through that session.
 env = {**os.environ, "VIEWPORT_CONSOLE_HOME": str(home)}
-
-
-def console(*args: str) -> str:
-    """Run the `viewport-console` CLI against this example's home."""
-    command = ["node", "--no-warnings", str(CLI), *args]
-    return subprocess.run(command, capture_output=True, text=True, check=True, env=env).stdout
 
 
 def http(method: str, url: str, body: object = None, headers: dict[str, str] | None = None) -> Any:  # noqa: ANN401
@@ -48,12 +44,9 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-async def approve_in_console(base: str) -> None:
-    """What a person does in the web UI: sign in with the link `viewport-console open` prints, then approve."""
+async def approve_in_console(base: str, auth: dict[str, str]) -> None:
+    """What a person does in the web UI, signed in: open the pending approval and approve it."""
     # region answer
-    token = console("open", "--no-open").strip().split("#t=")[1]
-    login = await asyncio.to_thread(http, "POST", f"{base}/api/v1/login", {"token": token}, {"origin": base})
-    auth = {"authorization": f"Bearer {login['session']}", "origin": base}
     items: list[dict[str, Any]] = []
     deadline = asyncio.get_running_loop().time() + 20  # never hang `make examples`
     while not items:
@@ -71,8 +64,8 @@ async def approve_in_console(base: str) -> None:
     assert verified["ok"]
 
 
-def start_console() -> tuple[subprocess.Popen[str], str]:
-    """`viewport-console serve` on a free port; returns the process and the URL it prints first."""
+def start_console() -> tuple[subprocess.Popen[str], str, str]:
+    """`viewport-console serve` on a free port; returns the process, the URL it prints first and its sign-in link."""
     serve = ["serve", "--port", "0", "--no-pair", "--no-open"]
     command = ["node", "--no-warnings", str(CLI), *serve]
     server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
@@ -81,20 +74,29 @@ def start_console() -> tuple[subprocess.Popen[str], str]:
     if not first.startswith("Viewport Console"):
         server.kill()
         raise RuntimeError("Console did not start (run `make build` first)")
-    return server, first.split()[-1]
+    line = server.stdout.readline()
+    while line and not line.startswith("Sign in: "):
+        line = server.stdout.readline()
+    if not line:
+        server.kill()
+        raise RuntimeError("Console printed no sign-in link")
+    return server, first.split()[-1], line.split()[-1]
 
 
 async def main() -> None:
     server: subprocess.Popen[str] | None = None
     try:
-        server, base = start_console()
+        server, base, sign_in = start_console()
         gate_port = free_port()
 
         # region source
-        # Register the gate with Console; Console answers at the gate's /hitl/console and prints one setting.
+        # Sign in with the link `serve` printed ("Sign in: http://127.0.0.1:<port>/login#t=..."), as the browser does.
+        login = http("POST", f"{base}/api/v1/login", {"token": sign_in.split("#t=")[1]}, {"origin": base})
+        auth = {"authorization": f"Bearer {login['session']}", "origin": base}
+        # Register the gate, as Settings > Sources does; Console answers at the gate's /hitl/console.
         reply_url = f"http://127.0.0.1:{gate_port}/hitl/console"
-        added = json.loads(console("sources", "add", "hitl", "--name", "refunds", "--reply-url", reply_url, "--json"))
-        console_url = added["console_url"]  # VIEWPORT_HITL_CONSOLE_URL in a real deployment
+        source = {"kind": "hitl", "name": "refunds", "reply_url": reply_url}
+        console_url = http("POST", f"{base}/api/v1/sources", source, auth)["console_url"]  # VIEWPORT_HITL_CONSOLE_URL
         # endregion
 
         # region gate
@@ -115,7 +117,7 @@ async def main() -> None:
         # region run
         print(await issue_refund("A-1001", 20))  # the policy allows it: runs now
         large = asyncio.create_task(issue_refund("A-1002", 900))  # waits for a person in Console
-        await approve_in_console(base)
+        await approve_in_console(base, auth)
         print(await asyncio.wait_for(large, timeout=15))  # Console's signed review arrived: it runs
         # endregion
 

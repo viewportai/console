@@ -3,16 +3,18 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * Whether the daemon on this machine hides Console's home from its agents (DESIGN 11 row 1). A daemon with
- * `child_isolation: "home"` denies its children `~/.viewport/console` and `$VIEWPORT_CONSOLE_HOME` as the daemon sees
- * it; any other Console home is readable by agents, and with it Console's keys and its CLI token.
+ * Whether daemons on this machine hide Console's home from their agents (DESIGN 11 row 1). A daemon with
+ * `child_isolation: "home"` denies its children `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` as that daemon sees
+ * it, and homes a Console named when pairing with it locally. Any other daemon on the machine hides only
+ * `~/.viewport/console`, so the default home is the only one every daemon hides.
  *
  * - `memory`: no home on disk.
  * - `default`: `~/.viewport/console`, which every such daemon hides.
- * - `env`: Console's home is `$VIEWPORT_CONSOLE_HOME` in Console's own environment. Console cannot read the daemon's
- *   environment, so this assumes the daemon was started from the same shell (what the docs say to do).
- * - `daemon`: the local daemon listed its read-deny roots (`hello.isolation`) and Console's home is inside one.
- * - `unprotected`: none of the above.
+ * - `env`: Console's home is `$VIEWPORT_CONSOLE_HOME` in Console's own environment. Unverified: Console cannot read a
+ *   daemon's environment, and a daemon started without that export does not hide it.
+ * - `daemon`: this machine's daemon listed its read-deny roots (`hello.isolation`) and Console's home is inside one.
+ *   Verified for that daemon only: another daemon on the machine does not hide it.
+ * - `unprotected`: none of the above, or the local daemon listed its roots without the home.
  */
 export type HomeCoverage = "memory" | "default" | "env" | "daemon" | "unprotected";
 
@@ -56,6 +58,34 @@ export function unprotectedHomeMessage(home: string, verified = false): string {
     : `Console's home (${home}) is not one the daemon hides from its agents: it hides only ~/.viewport/console and $VIEWPORT_CONSOLE_HOME, so an agent could read Console's keys and its CLI token. Start the daemon and Console from a shell with \`${exportLine(home)}\` (and no --home), or use the default home.`;
 }
 
+/** What follows for sign-in links when the home is not one every daemon hides. */
+export const CLI_LINKS_CAPPED =
+  "So the CLI's token, and every sign-in link it mints, can only read here: no control, approve or admin. To act, use the browser session `serve` opened (its link is never written to disk), stop Console and run the CLI command (it then opens the home itself), or use the default home (~/.viewport/console), the only home every daemon hides.";
+
+/** The refusal a capped CLI token gets for anything beyond reading. */
+export const CLI_TOKEN_CAPPED =
+  "The CLI's token can only read in this home: Console's home is not one every daemon hides, so an agent of another daemon could read the token. Do this in the browser session `serve` opened (its link is never written to disk), stop Console and run the command again (the CLI then opens the home itself), or use the default home (~/.viewport/console).";
+
+/**
+ * One plain sentence or two on what protects Console's home, and what follows: shown by `doctor`, `serve` and the
+ * web UI. Undefined for the default home and an in-memory Console, where there is nothing to warn about.
+ */
+export function homeCoverageWarning(
+  coverage: HomeCoverage,
+  home: string | null,
+  verified: boolean,
+): string | undefined {
+  if (home === null || coverage === "memory" || coverage === "default") return undefined;
+  switch (coverage) {
+    case "env":
+      return `Unverified: Console's home (${home}) comes from $VIEWPORT_CONSOLE_HOME, and Console cannot check which daemons were started with the same export. A daemon started without it (any daemon you already run, for one) does not hide this home, so its agents could read Console's keys and its CLI token. ${CLI_LINKS_CAPPED}`;
+    case "daemon":
+      return `This machine's daemon verified that it hides Console's home (${home}) from its agents. Other daemons on this machine hide only ~/.viewport/console, so an agent of a daemon started elsewhere could read this home, including Console's keys and its CLI token. ${CLI_LINKS_CAPPED}`;
+    default:
+      return `${unprotectedHomeMessage(home, verified)} ${CLI_LINKS_CAPPED}`;
+  }
+}
+
 /** Tracks whether Console's home is hidden from local agents: the interim rule, then the daemon's word once known. */
 export class HomeGuard {
   #daemon: boolean | undefined;
@@ -77,15 +107,31 @@ export class HomeGuard {
     return "unprotected";
   }
 
-  /** The daemon's verdict when one was checked, else the interim rule. */
+  /** The daemon's verdict when one was checked, else the interim rule. The default home stays `default`. */
   coverage(): HomeCoverage {
     if (this.home === null) return "memory";
     if (this.#daemon === undefined) return this.interim();
-    return this.#daemon ? "daemon" : "unprotected";
+    if (!this.#daemon) return "unprotected";
+    return this.interim() === "default" ? "default" : "daemon";
   }
 
+  /** Whether this machine's daemon hides the home, by its own word or the interim rule. */
   covered(): boolean {
     return this.coverage() !== "unprotected";
+  }
+
+  /**
+   * Whether every daemon on this machine hides the home: only the default home, or none on disk. Anything kept on
+   * disk elsewhere (the CLI token) is readable by agents of a daemon that does not know the home.
+   */
+  hiddenFromEveryDaemon(): boolean {
+    const coverage = this.coverage();
+    return coverage === "memory" || coverage === "default";
+  }
+
+  /** The warning for this home's coverage, when there is one (see `homeCoverageWarning`). */
+  warning(): string | undefined {
+    return homeCoverageWarning(this.coverage(), this.home, this.verified());
   }
 
   /** Whether the coverage is the local daemon's own word (`hello.isolation`), not the interim rule. */

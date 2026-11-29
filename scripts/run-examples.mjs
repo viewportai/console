@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { finishDaemonHomes, isolateDaemonHomes, leakMessage } from "./daemon-homes.mjs";
 
 const root = join(import.meta.dirname, "..");
 const dir = join(root, "examples", "ts");
@@ -15,6 +16,8 @@ if (!existsSync(join(root, "packages", "console", "dist", "index.js"))) {
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/API_KEY|TOKEN|SECRET/i.test(key)) delete env[key];
 for (const key of Object.keys(env)) if (key.startsWith("VIEWPORT_")) delete env[key];
+// Daemons the examples start register their homes in a temp registry, never the owner's ~/.viewport/daemon-homes.
+env.VIEWPORT_DAEMON_HOMES_DIR = isolateDaemonHomes();
 // Node strips TypeScript types without a flag only from 22.18; Console's floor is 22.13, where the flag (22.6+)
 // is needed. NODE_OPTIONS carries it to examples that start child processes of their own.
 const [major, minor] = process.versions.node.split(".").map(Number);
@@ -115,5 +118,10 @@ for (const name of process.argv[2] ? [] : outputs.keys())
     failed++;
     console.log(`FAIL README has an output block for ${name}, which is not an example that ran`);
   }
+const leaked = finishDaemonHomes();
+if (leaked.length > 0) {
+  failed++;
+  console.log(`FAIL ${leakMessage(leaked)}`);
+}
 console.log(`${passed} of ${names.length} examples passed, ${checkedOutputs} README outputs matched`);
 process.exit(failed === 0 && names.length > 0 ? 0 : 1);

@@ -2,6 +2,9 @@
 // approval lands in the inbox, a script approves it through `connect()`, the session continues, and Console's
 // receipt chain verifies. Keyless: a scripted agent over a real daemon on Direct.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createConsole } from "@viewportai/console";
 import { connect } from "@viewportai/console/client";
 import { createSupervisor } from "@viewportai/daemon";
@@ -20,6 +23,8 @@ const supervisor = createSupervisor({
 });
 const daemon = await serve(supervisor, { socket: false, direct: { host: "127.0.0.1", port: 0 }, name: "build-box" });
 const app = await createConsole({ home: false });
+// The agent's own working folder: it may write anywhere under its cwd, so never Console's checkout.
+const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "vpc-agent-"));
 
 try {
   const { daemon: paired } = await app.daemons.pair((await daemon.pair()).link);
@@ -29,8 +34,10 @@ try {
 
   // #region answer
   const vc = await connect({ url: listening.url, token });
-  const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: process.cwd() });
+  const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: workdir });
   for await (const item of vc.inbox.watch()) {
+    // Answer only the call this bot exists for; any other item (another session, daemon or gate) waits for a person.
+    if (item.session?.session_id !== session.id || item.action.tool_name !== "Bash") continue;
     console.log(`${item.source.name} asks: ${item.action.tool_name}`, JSON.stringify(item.action.args));
     const result = await item.approve({ reason: "Release checklist done" });
     console.log("Answer:", result.outcome, result.item.status, "by", result.item.decision?.by);
@@ -56,6 +63,7 @@ try {
   await app.close();
   await daemon.close();
   await supervisor.close();
+  fs.rmSync(workdir, { recursive: true, force: true });
 }
 
 async function until<T>(check: () => Promise<T | undefined>): Promise<T> {

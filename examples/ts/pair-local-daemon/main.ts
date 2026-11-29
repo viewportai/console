@@ -13,6 +13,7 @@ import { createTestSupervisor, exit, fakeRunner, say } from "@viewportai/daemon/
 // #region daemon
 // A daemon with a home (its token and local socket live there) and a Direct endpoint on a free port.
 const daemonHome = fs.mkdtempSync(path.join(os.tmpdir(), "vpd-"));
+const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "vpc-agent-"));
 const supervisor = createTestSupervisor({ runners: [fakeRunner("agent", [say("hello from the agent"), exit(0)])] });
 const daemon = await serve(supervisor, {
   home: daemonHome,
@@ -36,7 +37,8 @@ try {
     // #region stream
     const { token } = await app.tokens.create("example", ["read", "control"]);
     const vc = await connect({ url: listening.url, token });
-    const session = await vc.sessions.start(paired.daemon.daemon_id, { runner: "agent", cwd: process.cwd() });
+    // The agent's own working folder: it may write anywhere under its cwd, so never Console's checkout.
+    const session = await vc.sessions.start(paired.daemon.daemon_id, { runner: "agent", cwd: workdir });
     const live = await vc.live();
     const stream = await live.subscribe({ topic: "session", daemon_id: session.daemon_id, session_id: session.id });
     const said: string[] = [];
@@ -57,4 +59,5 @@ try {
   await daemon.close();
   await supervisor.close();
   fs.rmSync(daemonHome, { recursive: true, force: true });
+  fs.rmSync(workdir, { recursive: true, force: true });
 }

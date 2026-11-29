@@ -15,6 +15,15 @@ With no command, `viewport-console` runs `serve`. Every other command talks to t
 running (it finds it through `<home>/server.json`). Otherwise it opens the home directly. The CLI authenticates with
 its own token in `<home>/cli-token` (0600), whose scopes are `read`, `control` and `admin`, never `approve`. It can
 still mint a sign-in link (`open`), which signs in as the local admin, so treat the file as approve-equivalent.
+That holds only in the default home (`~/.viewport/console`), the one home every daemon on the machine hides from its
+agents. In any other home, including one named by `$VIEWPORT_CONSOLE_HOME` or one this machine's daemon verified,
+an agent of a daemon started elsewhere could read the file, so while Console runs the token can only read, and so
+can the links `open` mints. Commands that change something (`pair`, `tokens`, `users`, `sources add`, session
+control) are refused with `console.forbidden` (`details.reason: "cli_token_capped"`) and a message that says what
+to do: act in the browser session `serve` opened (its link is never on disk and keeps every permission), stop
+Console and run the command again (the CLI then opens the home itself, with full scopes), or use the default
+home. `doctor` still answers; it prints `home coverage` (default, unverified, verified by this machine's daemon
+only, or unprotected) and whether the CLI token is full or read only.
 
 | Command | Does |
 |---|---|
@@ -46,7 +55,7 @@ rotating.
 
 | Option | Meaning |
 |---|---|
-| `--home <dir>` | Console's home. Default `VIEWPORT_CONSOLE_HOME`, else `~/.viewport/console`. Never inside the current folder or the temp directory (`console.home_invalid`). Prefer `export VIEWPORT_CONSOLE_HOME=<dir>` for the daemon and Console both: the daemon hides only `~/.viewport/console` and `$VIEWPORT_CONSOLE_HOME` from its agents, so for any other `--home` Console warns, does not pair this machine's daemon (`console.home_unprotected`), and the CLI's sign-in links give read and control only |
+| `--home <dir>` | Console's home. Default `VIEWPORT_CONSOLE_HOME`, else `~/.viewport/console`. Never inside the current folder or the temp directory (`console.home_invalid`). Prefer `export VIEWPORT_CONSOLE_HOME=<dir>` for the daemon and Console both: a daemon hides only `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` in its own environment and homes Console named when pairing with it, so for any other `--home` Console warns and does not pair this machine's daemon (`console.home_unprotected`). In every home but the default, the CLI's token can only read while Console runs, and so can its sign-in links |
 | `--unprotected-home` | Pair this machine's daemon anyway from a home it does not hide (`serve`, `pair`); the CLI's sign-in links still leave out approve |
 | `--host <h>`, `--port <p>` | Bind address for `serve` (default `127.0.0.1:7071`; `--port 0` picks a free port) |
 | `--no-open` | Do not open the browser |

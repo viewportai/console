@@ -122,7 +122,9 @@ end after 7 days idle or 30 days after sign-in, and an admin can revoke them. Th
 ticket. Every request checks `Origin`, `Host` (DNS rebinding) and `Sec-Fetch-Site`. Failed sign-ins are limited per
 peer, but a valid link always works.
 
-Proxy mode requires proof, never a bare header: Tailscale (`whois` of the connecting address), Cloudflare Access (an
+Proxy mode requires proof, never a bare header: Tailscale (`whois` of the connection's `ip:port`; never for a
+connection from this machine itself; Serve's `Tailscale-User-Login` only on loopback and only with the opt-in
+`trust_serve_headers`), Cloudflare Access (an
 RS256 JWT with `aud`, `exp` and `email`), or a shared-secret header from trusted proxy addresses. No proof is 401.
 
 Roles: `viewer` reads, `controller` also answers and controls sessions, `admin` also pairs, manages sources, users
@@ -388,7 +390,7 @@ deployment easy.
 
 | # | Threat | Mitigation |
 |---|---|---|
-| 1 | A same-user agent takes over Console (reads its key or tokens) | Stated in docs and by `doctor`; keys in the keychain or sealed; the CLI token can mint sign-in links, so it is treated as approve-equivalent; the 0.32.0 daemon sandboxes its agents away from Console's home (`child_isolation: "home"`) and fails closed where no sandbox works (runners unavailable); a daemon reporting `"none"` is flagged by `doctor`, the Daemons screen and local pairing, and its agents belong under another OS user, in a container, or on another machine |
+| 1 | A same-user agent takes over Console (reads its key or tokens) | Stated in docs and by `doctor`; keys in the keychain or sealed; the CLI token can mint sign-in links, so it is treated as approve-equivalent, and outside the default home (the only one every daemon on the machine hides) the token and its links can only read over the network; the 0.32.0 daemon sandboxes its agents away from Console's home (`child_isolation: "home"`) and fails closed where no sandbox works (runners unavailable); a daemon reporting `"none"` is flagged by `doctor`, the Daemons screen and local pairing, and its agents belong under another OS user, in a container, or on another machine |
 | 2 | Script injection through agent output | React text rendering only, no HTML sinks (lint and a source check), strict CSP with Trusted Types, results served as JSON with `nosniff` |
 | 3 | Approvals crafted to look benign | Full args reachable, invisible characters made visible, large actions fetched in full and digest-checked |
 | 4 | Stale or mismatched answers | Digest checked on submit and by the source; one outbox message id per answer |

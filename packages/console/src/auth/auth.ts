@@ -22,7 +22,12 @@ export const TICKET_TTL_MS = 30_000;
 /** `created_by` of the CLI's own token: written on the machine only, never reachable through the API. */
 export const LOCAL_CLI_CREATOR = "local:cli";
 /** What a capped sign-in link (the CLI token's, in a home local agents can read) signs in with. */
-export const LIMITED_SIGN_IN: readonly Scope[] = ["read", "control"];
+/**
+ * What the CLI's token may do in a home not every daemon hides (DESIGN 11 row 1): read only. An agent of some daemon
+ * may read the token there, and `control` would let it start sessions and type into terminals on every paired
+ * daemon, including remote ones whose sandbox is not its own.
+ */
+export const CLI_CAPPED_SCOPES: readonly Scope[] = ["read"];
 /** The user local mode signs in as. */
 export const LOCAL_USER = "local";
 
@@ -54,6 +59,11 @@ export interface AuthOptions {
   proof?: IdentityProof;
   /** Proxy modes: the role of an identity with no user record. Default: none (403). */
   defaultRole?: ConsoleRole;
+  /**
+   * Whether the CLI's token is capped to `CLI_CAPPED_SCOPES` right now (the home is not one every daemon hides).
+   * Asked on every request and every live re-check, so a change in coverage applies at once. Default: never.
+   */
+  cliCapped?: () => boolean;
 }
 
 const validateTenants = (tenants: readonly string[] | null | undefined): string[] | null => {
@@ -225,13 +235,11 @@ export class Auth {
   async refresh(principal: Principal): Promise<Principal | undefined> {
     if (principal.session) return this.#bearer(principal.session);
     if (principal.kind === "token") {
-      const row = this.db.get<{ scopes: string; tenants: string | null }>(
-        "SELECT scopes, tenants FROM tokens WHERE name = ?",
+      const row = this.db.get<{ name: string; scopes: string; tenants: string | null; created_by: string }>(
+        "SELECT name, scopes, tenants, created_by FROM tokens WHERE name = ?",
         principal.id,
       );
-      return row
-        ? tokenPrincipal(principal.id, parseJsonOr<Scope[]>(row.scopes, []), parseJsonOr(row.tenants, null))
-        : undefined;
+      return row ? this.#token(row, false) : undefined;
     }
     const user = this.user(principal.id);
     if (user) return userPrincipal(user.id, user.role, user.tenants);
@@ -319,11 +327,11 @@ export class Auth {
    * The principal behind a request: a bearer token (`vct_` named token or `vcs_` session) in every mode, else in a
    * proxy mode the proxy's proof. Returns undefined when there is no valid credential (401).
    */
-  async authenticate(request: ProxyRequest): Promise<Principal | undefined> {
+  async authenticate(request: ProxyRequest & { trustedLocal?: boolean }): Promise<Principal | undefined> {
     const header = request.headers.get("authorization");
     if (header !== null) {
       const match = /^Bearer\s+(\S+)$/i.exec(header);
-      return match ? this.#bearer(match[1]!) : undefined;
+      return match ? this.#bearer(match[1]!, request.trustedLocal === true) : undefined;
     }
     if (this.options.mode === "local" || !this.options.proof) return undefined;
     const identity = await this.options.proof(request);
@@ -334,7 +342,28 @@ export class Auth {
     throw new ConsoleError("console.forbidden", `${identity} is not a Console user. Ask an admin to add you.`);
   }
 
-  async #bearer(secret: string): Promise<Principal | undefined> {
+  /**
+   * A named token's principal. The CLI's own token (only the CLI creates its marker; API-created tokens always record
+   * a `console:` creator) is capped to read in a home not every daemon hides, unless the request comes from code in
+   * this process (`trusted`: the CLI opened the home itself, which takes write access no sandboxed agent has).
+   */
+  #token(
+    row: { name: string; scopes: string; tenants: string | null; created_by: string },
+    trusted: boolean,
+  ): Principal {
+    const principal = tokenPrincipal(row.name, parseJsonOr<Scope[]>(row.scopes, []), parseJsonOr(row.tenants, null));
+    if (row.created_by !== LOCAL_CLI_CREATOR) return principal;
+    if (!trusted && this.options.cliCapped?.())
+      return {
+        ...principal,
+        scopes: new Set(CLI_CAPPED_SCOPES.filter((s) => principal.scopes.has(s))),
+        localCli: true,
+        cliCapped: true,
+      };
+    return { ...principal, localCli: true };
+  }
+
+  async #bearer(secret: string, trusted = false): Promise<Principal | undefined> {
     const hash = await sha256Hex(secret);
     if (secret.startsWith("vct_")) {
       const row = this.db.get<{ name: string; scopes: string; tenants: string | null; created_by: string }>(
@@ -343,9 +372,7 @@ export class Auth {
       );
       if (!row) return undefined;
       this.db.run("UPDATE tokens SET last_used_at = ? WHERE name = ?", this.#now(), row.name);
-      const principal = tokenPrincipal(row.name, parseJsonOr<Scope[]>(row.scopes, []), parseJsonOr(row.tenants, null));
-      // Only the CLI creates this marker; API-created tokens always record a `console:` creator.
-      return row.created_by === LOCAL_CLI_CREATOR ? { ...principal, localCli: true } : principal;
+      return this.#token(row, trusted);
     }
     if (secret.startsWith("vcs_")) {
       const row = this.db.get<{ user_id: string; last_used_at: string; created_at: string; scopes: string | null }>(

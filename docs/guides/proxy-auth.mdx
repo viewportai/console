@@ -1,6 +1,6 @@
 ---
 title: Proxy auth
-description: Reach Console remotely through Tailscale Serve, Cloudflare Access, or a proxy with a shared secret. Each must prove who the user is.
+description: Reach Console remotely through Tailscale, Cloudflare Access, or a proxy with a shared secret. Each must prove who the user is.
 ---
 
 In proxy mode Console trusts an identity only when the proxy proves it. A header alone is spoofable whenever the
@@ -10,7 +10,7 @@ unless `auth.default_role` is set.
 
 Named tokens (`Authorization: Bearer vct_...`) work in every mode, for scripts.
 
-## Tailscale Serve
+## Tailscale
 
 ```yaml
 # <home>/console.yaml
@@ -19,11 +19,42 @@ users: { "dana@example.com": controller, "sam@example.com": admin }
 ```
 
 Console asks the local `tailscaled` (LocalAPI `whois`, over `/var/run/tailscale/tailscaled.sock`, or
-`auth.tailscale.socket`) who owns the connecting address. Headers the client sends do not count.
+`auth.tailscale.socket`) who owns the connection, by its `ip:port`. Headers the client sends do not count, with one
+opt-in exception below. A connection from this machine's own addresses, its tailnet address included, never gets an
+identity: whois would name this node's owner, so any process on the host could sign in as them.
+
+There are two ways to put Console on the tailnet. They differ in what a process on the same host can do.
+
+**Bind the tailnet address (recommended where agents run).** Console listens on this machine's tailnet IP, and
+every other node connects to it directly:
+
+```bash
+viewport-console serve --host 100.101.102.103 --port 7071 --no-open
+```
+
+whois proves each remote connection. A process on this machine that connects, from loopback or from the tailnet
+address, gets no identity (401). Set `public_url` to the address users open (`http://100.101.102.103:7071`, or the
+machine's MagicDNS name), so Console accepts that `Host`.
+
+**Tailscale Serve (HTTPS, only where nothing untrusted runs).** `tailscale serve` terminates HTTPS on the node's
+`ts.net` name and proxies to Console on loopback:
+
+```yaml
+auth: { mode: tailscale, tailscale: { trust_serve_headers: true } }
+public_url: https://box.tailnet-name.ts.net
+```
 
 ```bash
 tailscale serve --bg 7071
 ```
+
+A proxied connection arrives from `127.0.0.1`, where whois usually cannot name the user, so Console trusts the
+`Tailscale-User-Login` header Serve sets, but only on a loopback connection and only with `trust_serve_headers:
+true` (off by default; without it every request through Serve is 401). Any process on this machine can also
+connect to loopback and send that header, and so sign in as any user in `console.yaml`. Use Serve only on a host
+where no agents or other untrusted processes run, such as a dedicated Console machine or container. `doctor` warns
+while the setting is on. When tailscaled itself maps the loopback connection to the node it came from, whois of
+its `ip:port` decides and the header is ignored.
 
 Do not set `auth.default_role` in Tailscale mode: tagged devices (servers, CI runners) resolve to the login
 `tagged-devices`, so every tagged machine on the tailnet would get that role. List users explicitly.

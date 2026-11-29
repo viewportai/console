@@ -476,6 +476,10 @@ test("settings: sources, users, tokens, identity, doctor", async ({ page }) => {
   await expect(page.getByText("Key storage")).toBeVisible();
   await page.getByRole("link", { name: "Doctor" }).click();
   await page.getByRole("button", { name: /Run again/ }).click();
+  // The fixture keeps nothing on disk, so the CLI's sign-in links are full and nothing is unverified.
+  await expect(page.getByTestId("home-coverage")).toHaveText(/Nothing on disk/);
+  await expect(page.getByText("The CLI's token")).toBeVisible();
+  await expect(page.getByTestId("install-root")).toContainText("not protected from agent writes");
   await page.getByText("Full output").click();
   await w.clean("settings");
 });
@@ -495,26 +499,24 @@ test("sign-in page and sign out", async ({ page }) => {
   await w.clean("sign out");
 });
 
-test("a rebuild under an open page: a lazy route reloads cleanly, never a blank page", async ({ page }) => {
+test("a rebuild under a running Console changes nothing served: the open page keeps working", async ({ page }) => {
   test.setTimeout(90_000);
   const here = path.dirname(fileURLToPath(import.meta.url));
   const webRoot = process.env.E2E_WEB_ROOT || path.join(here, "..", ".e2e-web");
   await signIn(page, "/sessions");
   await expect(page.getByTestId("sessions-table")).toBeVisible();
-  // The open page still references the old chunk names; the rebuild renames every chunk.
+  const indexBefore = await (await page.request.get("/")).text();
+  // A rebuild (or anything that can write Console's install) renames every chunk on disk. Console serves the web UI
+  // it read at start, so the page and its lazy routes keep the chunks they reference, and the new files are not served.
   const built = spawnSync(process.execPath, [path.join(here, "..", "scripts", "build.mjs"), webRoot], {
     cwd: path.join(here, ".."),
     env: { ...process.env, WEB_BUILD_TAG: `t${Date.now()}` },
     encoding: "utf8",
   });
   expect(built.status, built.stderr).toBe(0);
+  expect(await (await page.request.get("/")).text()).toBe(indexBefore);
   await page.getByTestId("sessions-table").getByText("fix the build", { exact: true }).click();
-  // Either the page reloaded into the new build and shows the session, or it says plainly what to do.
-  const session = page.getByTestId("conversation");
-  const notice = page.getByText("Console was updated. Reload to continue.");
-  await expect(session.or(notice)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("conversation")).toBeVisible({ timeout: 15_000 });
   expect(await page.locator("#root").textContent()).not.toBe("");
-  if (await notice.isVisible()) await page.getByRole("button", { name: /Reload/ }).click();
-  await expect(page.getByTestId("conversation")).toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("viewport.console.reloaded-for-update"))).not.toBeNull();
+  expect(await page.evaluate(() => sessionStorage.getItem("viewport.console.reloaded-for-update"))).toBeNull();
 });

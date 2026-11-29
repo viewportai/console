@@ -13,14 +13,17 @@ continues and the answer is written to a hash-chained receipt log. The asking si
 
 **TypeScript:** approve a daemon agent's tool call through Console's typed client. Excerpt from
 [examples/ts/answer-daemon-approval/main.ts](examples/ts/answer-daemon-approval/main.ts): before it, the example
-pairs a real daemon running a scripted agent (`paired`), starts Console on a free port (`listening`) and creates a
-token with the `approve` scope.
+pairs a real daemon running a scripted agent (`paired`), starts Console on a free port (`listening`), creates a
+token with the `approve` scope and a throwaway working folder for the agent (`workdir`), never Console's checkout.
+A bot with an approve token answers only the call it exists for.
 
 <!-- region: examples/ts/answer-daemon-approval/main.ts#answer -->
 ```ts
 const vc = await connect({ url: listening.url, token });
-const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: process.cwd() });
+const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: workdir });
 for await (const item of vc.inbox.watch()) {
+  // Answer only the call this bot exists for; any other item (another session, daemon or gate) waits for a person.
+  if (item.session?.session_id !== session.id || item.action.tool_name !== "Bash") continue;
   console.log(`${item.source.name} asks: ${item.action.tool_name}`, JSON.stringify(item.action.args));
   const result = await item.approve({ reason: "Release checklist done" });
   console.log("Answer:", result.outcome, result.item.status, "by", result.item.decision?.by);
@@ -41,9 +44,9 @@ behind it (here `console:token:release-bot`).
 
 **Python:** a refund over $50 waits for a person in Console, then runs. Excerpt from
 [examples/python/gate-in-console/main.py](examples/python/gate-in-console/main.py): before it, the example starts
-Console and registers the gate, which gives `console_url` (`VIEWPORT_HITL_CONSOLE_URL` in a real app);
-`approve_in_console` signs in with a sign-in link and approves from the inbox over Console's HTTP API, which is what
-the web UI's Approve button sends.
+Console, signs in with the link `serve` printed (`auth`) and registers the gate, which gives `console_url`
+(`VIEWPORT_HITL_CONSOLE_URL` in a real app); `approve_in_console` approves from the inbox over Console's HTTP API,
+which is what the web UI's Approve button sends.
 
 <!-- region: examples/python/gate-in-console/main.py#gate,run -->
 ```python
@@ -59,7 +62,7 @@ webhooks = uvicorn.Server(uvicorn.Config(app, port=gate_port, log_level="warning
 
 print(await issue_refund("A-1001", 20))  # the policy allows it: runs now
 large = asyncio.create_task(issue_refund("A-1002", 900))  # waits for a person in Console
-await approve_in_console(base)
+await approve_in_console(base, auth)
 print(await asyncio.wait_for(large, timeout=15))  # Console's signed review arrived: it runs
 ```
 
@@ -143,22 +146,30 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    export VIEWPORT_CONSOLE_HOME=~/vpc-try
    viewport-console serve --port 0 --no-pair
    #  Viewport Console  http://127.0.0.1:53817
+   #  warning: Unverified: Console's home (/Users/you/vpc-try) comes from $VIEWPORT_CONSOLE_HOME, ...
    #  Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.
    ```
 
    The first line shows the port it picked. `serve` signs you in by opening your browser with a single-use link that
-   lasts 10 minutes. With `--no-open` it prints the link instead (`Sign in: http://127.0.0.1:53817/login#t=...`).
-   For another link later, run `viewport-console open` in a shell with the same export (add `--no-open` for a link
-   to paste elsewhere). Node also prints an `ExperimentalWarning` for `node:sqlite`, which is harmless. Sources
-   (Evals results, receipts, agent runs) are added only explicitly, with `viewport-console sources add`. Stop it with
-   Ctrl-C when you are done, then `rm -rf ~/vpc-try`.
+   lasts 10 minutes and carries every permission, approving included. The link goes only to this terminal, never to
+   disk. With `--no-open` it prints the link instead (`Sign in: http://127.0.0.1:53817/login#t=...`). For another
+   link later, run `viewport-console open` in a shell with the same export (add `--no-open` for a link to paste
+   elsewhere); in this home its links sign in read only, as the warning says. Node also prints an
+   `ExperimentalWarning` for `node:sqlite`, which is harmless. Sources (Evals results, receipts, agent runs) are
+   added only explicitly, with `viewport-console sources add`. Stop it with Ctrl-C when you are done, then
+   `rm -rf ~/vpc-try`.
 
-   Why the export and not `--home`: a daemon hides Console's home from its agents only where it knows to look,
-   `~/.viewport/console` or `$VIEWPORT_CONSOLE_HOME`, so exporting it before starting both keeps agents from
-   reading Console's keys and CLI token. Console warns, and does not pair this machine's daemon, for a `--home`
-   the daemon does not hide. The home can't be inside the current folder either (Console refuses it with
-   `console.home_invalid`): agents work there and can write to it. A home other than the default keeps its keys in
-   files inside it (only the default home uses the OS keychain), so deleting the folder removes everything.
+   What the export does not do: a daemon hides Console's home from its agents only where it knows to look, which is
+   `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` in that daemon's own environment, or a home Console named when
+   pairing with it. A daemon you already run was started without this export, so its agents can read `~/vpc-try`,
+   Console's keys and CLI token included. That is why Console calls the home unverified and lets the CLI's token,
+   and every sign-in link it mints, only read while Console runs: the token is a file an agent could read, so here
+   it can never control a session, approve, mint a token or change a setting. Do those in the session `serve`
+   opened.
+   The default home is the only one every daemon hides. Treat `~/vpc-try` as a place to look around, and delete
+   it after. The home can't be inside the current folder either (Console refuses it with `console.home_invalid`):
+   agents work there and can write to it. A home other than the default keeps its keys in files inside it (only
+   the default home uses the OS keychain), so deleting the folder removes everything.
 
 2. TypeScript: run the approval round trip above, against a real daemon running a scripted agent.
 
@@ -176,31 +187,49 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    uv run --project examples/python python examples/python/gate-in-console/main.py
    ```
 
-4. A real daemon. Export both homes first, so the daemon knows where Console's home is and hides it from its
-   agents. Start the daemon, then Console in the same shell, so it finds and pairs the daemon. Both pick free ports,
-   so they never collide with a setup you already run. A session started on the daemon appears live in Sessions:
+4. A real daemon. Export both homes first, so the daemon you start here knows where Console's home is and hides it
+   from its agents (Console also names its home when it pairs, and the daemon confirms it). Start the daemon, then
+   Console in the same shell, so it finds and pairs the daemon. Both pick free ports, so they never collide with a
+   setup you already run. The daemon's throwaway home sits under `~/.viewport`, which no daemon ever allows as a
+   session's working directory or as a place agents may write. A session started on the daemon appears live in
+   Sessions:
 
    ```bash
-   export VIEWPORT_HOME=~/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
+   export VIEWPORT_HOME=~/.viewport/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
    viewport-daemon up --direct 127.0.0.1:0     # prints its status, incl. "Direct     ws://127.0.0.1:<port>/v1/connect"
    viewport-console serve --port 0             # prints its URL; opens the browser; "Paired this machine's daemon ..."
-   # in a second shell, with the aliases and the same export:
-   viewport-daemon start command --cwd "$PWD" -- npm --version   # prints the session id (ses_...)
+   # in a second shell, with the aliases and the same export, from a throwaway folder (never Console's checkout):
+   mkdir -p ~/vp-demo && cd ~/vp-demo
+   viewport-daemon start command -- npm --version   # prints the session id (ses_...)
    ```
 
+   Sessions run in `~/vp-demo`, not in `console/`: an agent can write anywhere under its working directory, and
+   Console's checkout holds the code Console runs (`dist/`, `node_modules`) and its web UI. A session there could
+   change what Console runs on its next start.
+
    `viewport-daemon status` shows the daemon's port again, and `Isolation  home` (agents run in the OS sandbox);
-   Console finds the port on its own. Clean up with `viewport-console down`, `viewport-daemon down` and
-   `rm -rf ~/vpc-try ~/vpd-try`. The
+   Console finds the port on its own. A `command` session only streams its output: that runner never asks for
+   approval. Approvals come from agent sessions (`claude-code` below) or from step 2's scripted agent; answer them in
+   the browser session `serve` opened. Console warns that only this daemon verified its home, so the CLI's token and
+   its `viewport-console open` links can only read here. Clean up with
+   `viewport-console down`, `viewport-daemon down` and `rm -rf ~/vpc-try ~/.viewport/vpd-try ~/vp-demo`. The
    [docs quickstart](docs/quickstart.mdx) walks through this step by step.
 
-   Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code
+   Only the daemon started here hides these homes. Any daemon you already run hides neither: its agents can read
+   `~/vpc-try` (Console's keys and CLI token) and `~/.viewport/vpd-try` (this daemon's owner token, identity and
+   peers): being under `~/.viewport` keeps agents from writing there, not from reading. Do
+   not leave untrusted agents running under your other daemons while you try this, and delete both homes after.
+
+   Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"`, run from your project
+   (or `~/vp-demo`, never Console's checkout), needs Claude Code
    installed. Sandboxed sessions need their own login: run `claude setup-token`, then `viewport-daemon claude-token`
    and paste the token (or set `ANTHROPIC_API_KEY` for the daemon). Without one, the daemon says exactly that. Every
    tool call an agent asks about lands in the Inbox.
 
-5. Your own app: add a HITL source in Settings, or run
-   `viewport-console sources add hitl --name refunds --reply-url <your app>/hitl/console`, and set the
-   `VIEWPORT_HITL_CONSOLE_URL` it prints once.
+5. Your own app: add a HITL source in Settings (in the session `serve` opened), and set the
+   `VIEWPORT_HITL_CONSOLE_URL` it shows once. `viewport-console sources add hitl --name refunds --reply-url <your
+   app>/hitl/console` does the same from the CLI in the default home, or in `~/vpc-try` while Console is stopped;
+   while it runs there, the CLI's token can only read and the command says so.
 
 `make examples` runs every example, TypeScript and Python. It takes about 5 minutes on a first run, while uv sets up
 the Python environment, and much less after that.

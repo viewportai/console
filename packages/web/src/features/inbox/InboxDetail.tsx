@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton, Dialog, ErrorState, Kbd, Notice, Pill, Skeleton } from "../../components/kit";
 import { JsonView, Visible } from "../../components/text";
 import { describeError, useApp } from "../../lib/app";
+import { groupFingerprint } from "../../lib/fingerprint";
 import { isInteractive, isTyping, useNow } from "../../lib/hooks";
 import { diffLines, parseJson, pretty } from "../../lib/json";
 import { daemonsQuery, type InboxMeta, qk } from "../../lib/queries";
@@ -277,8 +278,13 @@ export function InboxDetail({
                   <Visible text={item.source.name} />
                 </span>
                 {item.source.kind === "daemon" ? (
-                  <span className="font-mono text-[12px]" title={item.source.id}>
-                    {item.source.id.slice(0, 12)}…
+                  // The full fingerprint, never a prefix: the name is the daemon's own choice and proves nothing.
+                  <span
+                    className="font-mono text-[12px]"
+                    data-testid="daemon-fingerprint"
+                    title="Daemon fingerprint: compare it with the Daemons screen. The name before it is chosen by the daemon."
+                  >
+                    {groupFingerprint(item.source.id).join(" ")}
                   </span>
                 ) : (
                   <Pill tone="muted">HITL</Pill>
