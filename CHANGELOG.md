@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0] - Unreleased
 
-The first version of Viewport Console. Nothing is published yet.
+The first version of Viewport Console, released as a preview. Nothing is published yet.
 
 ### Added
 
@@ -37,8 +37,9 @@ The first version of Viewport Console. Nothing is published yet.
   all run by `make examples`; fourteen documentation pages under `docs/`.
 
 
-### Known limits
+### Known limits in 0.1.0
 
+- **Preview.** The API, the HTTP routes and the home layout may change in 0.1.x.
 - **No container image yet.** `ghcr.io/viewportai/console` is planned. Run Console from source, on the host or in
   a container you build ([self-host guide](docs/guides/self-host-docker.mdx)).
 - **No Postgres trajectory store.** Point Console at a JSONL trajectory store directory instead.
@@ -52,5 +53,6 @@ The first version of Viewport Console. Nothing is published yet.
   shells). Use stop to end a session for certain.
 - **Some tests make throwaway homes in your home directory.** Console refuses a home under the temp directory, so
   tests that exercise real homes create `~/.vpc-*` and `~/.vpd-*` directories and delete them when
-  they finish. An interrupted run can leave one behind; it holds only test keys and is safe to delete.
-- Security-relevant limits are listed in [SECURITY.md](SECURITY.md#known-limits).
+  they finish. An interrupted run can leave one behind; it holds only test keys and is safe to delete. Some tests
+  also leave empty `vpc-session-*` folders in the OS temp folder.
+- Security-relevant limits are listed in [SECURITY.md](SECURITY.md#known-limits-in-010).

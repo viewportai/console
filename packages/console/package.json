@@ -1,6 +1,6 @@
 {
   "name": "@viewportai/console",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A self-hosted control plane for the agents you run: one inbox for every approval they ask for, plus live sessions, eval runs and receipts you can verify.",
   "license": "Apache-2.0",
   "type": "module",

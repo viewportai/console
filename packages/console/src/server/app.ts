@@ -21,7 +21,7 @@ import { isoNow } from "../clock.js";
 import type { ConsoleServices } from "../console.js";
 import { ConsoleError, isConsoleError, isDaemonRefusal, toConsoleError } from "../errors.js";
 import type { InboxStatus } from "../inbox/item.js";
-import { cwdReachesRoots, installRoot, installTempRoot } from "../install-root.js";
+import { cwdReachesRoots, installRoot, installTempRoot, resolveSessionCwd } from "../install-root.js";
 import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
 import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
@@ -131,7 +131,8 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     if (c.req.path.startsWith("/api/")) c.res.headers.set("cache-control", "no-store");
   });
 
-  app.get("/health", (c) => c.json({ ok: true }));
+  // The run id lets `viewport-console down` prove the server.json it read belongs to the process it would signal.
+  app.get("/health", (c) => c.json({ ok: true }, 200, { "x-viewport-console-run": s.runId }));
 
   // ---- HITL hooks: signed, no session auth (DESIGN 6.1) ----------------------------------------------------
   app.post("/hooks/hitl/:source_id", (c) => s.hooks.receive(c.req.param("source_id"), c.req.raw));
@@ -514,13 +515,17 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     // linked sibling packages) could rewrite what Console runs on its next start: an agent writes anywhere under its
     // cwd. Console cannot always tell a daemon on this machine from one elsewhere (a link-paired or relay-paired
     // daemon, a restart without local pairing), so every cwd that resolves here is checked, whatever the daemon.
-    const reached = cwdReachesRoots(input.cwd, s.protectedRoots());
+    // Resolved once: the real path is what is checked and exactly what the daemon gets, so a symbolic link swapped
+    // after the check changes nothing Console sends.
+    const cwd = resolveSessionCwd(input.cwd, s.isLocalDaemon(daemonId));
+    const reached = cwdReachesRoots(cwd, s.protectedRoots());
     if (reached)
       throw new ConsoleError(
         "console.invalid_request",
         `The session cwd ${input.cwd} is, contains or is inside ${reached}, which holds code Console runs: an agent there could change it. Start the session in a project folder outside it.`,
         { details: { reason: "cwd_reaches_console_install", cwd: input.cwd, protected_root: reached } },
       );
+    s.onCwdChecked?.(cwd);
     const pick = [
       "runner",
       "cwd",
@@ -536,7 +541,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       "tenant",
       "resume",
     ];
-    const fields = Object.fromEntries(Object.entries(input).filter(([k]) => pick.includes(k)));
+    const fields = { ...Object.fromEntries(Object.entries(input).filter(([k]) => pick.includes(k))), cwd };
     const result = await s.hub.request(daemonId, {
       type: "session.start",
       ...(fields as { runner: string; cwd: string }),

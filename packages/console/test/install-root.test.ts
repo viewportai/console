@@ -5,7 +5,14 @@ import { createTestSupervisor, exit, fakeRunner } from "@viewportai/daemon/testi
 import { describe, expect, it } from "vitest";
 import { createConsole } from "../src/console.js";
 import { inProcessDaemon, inProcessNetwork } from "../src/daemons/in-process.js";
-import { checkoutRoot, cwdReachesRoots, installRoot, installTempRoot, protectedRoots } from "../src/install-root.js";
+import {
+  checkoutRoot,
+  cwdReachesRoots,
+  installRoot,
+  installTempRoot,
+  protectedRoots,
+  resolveSessionCwd,
+} from "../src/install-root.js";
 import { memoryVault } from "../src/store/identity.js";
 import { createTestConsole } from "../src/testing/index.js";
 
@@ -112,6 +119,13 @@ describe("Console's install root", () => {
     }
   });
 
+  it("resolve a session cwd to its real path; a path missing here passes only for a daemon not known to be local", () => {
+    expect(resolveSessionCwd(pkg, true)).toBe(pkg);
+    expect(() => resolveSessionCwd("relative/dir", false)).toThrow(/absolute/);
+    expect(resolveSessionCwd("/srv/build/on-another-machine", false)).toBe("/srv/build/on-another-machine");
+    expect(() => resolveSessionCwd("/srv/build/on-another-machine", true)).toThrow(/does not exist on this machine/);
+  });
+
   it("knows when a folder sits in an agent-writable temp folder", () => {
     expect(installTempRoot("/tmp/console/packages/console")).toBeDefined();
     expect(installTempRoot("/private/tmp/x")).toBeDefined();
@@ -154,6 +168,9 @@ describe("Console's install root", () => {
           details: { reason: "cwd_reaches_console_install" },
         });
       }
+      // Reached over loopback, so known to run on this machine: a cwd missing here is refused, not passed on.
+      const missing = await check(path.join(project, "not-yet"), "missing");
+      expect(await missing.json()).toMatchObject({ details: { reason: "cwd_unresolvable" } });
       const ok = await check(project, "ok");
       expect(ok.status, await ok.clone().text()).toBe(201);
       // A fresh Console on the same store, with no local pairing this run: still guarded.
@@ -166,6 +183,69 @@ describe("Console's install root", () => {
       await app.close();
       await daemon.close();
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("resolve the cwd once and send that real path, so a link swapped after the check changes nothing", async () => {
+    const network = inProcessNetwork();
+    const supervisor = createTestSupervisor({ runners: [fakeRunner("agent", [exit(0)])] });
+    const daemon = inProcessDaemon(supervisor, { name: "here" });
+    await network.add(daemon);
+    network.setLocal(daemon);
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vpc-swap-")));
+    const project = path.join(tmp, "project");
+    fs.mkdirSync(project);
+    const link = path.join(tmp, "pkg");
+    fs.symlinkSync(project, link);
+    let swap = false;
+    const app = await createConsole({
+      home: false,
+      env: {},
+      network,
+      identityVault: memoryVault(),
+      webRoot: false,
+      // The agent's move: once Console has checked the link, point it at Console's checkout before the spawn.
+      onCwdChecked: () => {
+        if (!swap) return;
+        fs.unlinkSync(link);
+        fs.symlinkSync(pkg, link);
+      },
+    });
+    try {
+      const paired = await app.daemons.pairLocal();
+      const token = (await app.services.auth.createToken("ops", ["read", "control"], { createdBy: "t" })).token;
+      const start = (cwd: string, key: string) =>
+        app.fetch(
+          new Request(`http://127.0.0.1:7071/api/v1/daemons/${paired.daemon.daemon_id}/sessions`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ runner: "agent", cwd, idempotency_key: key }),
+          }),
+        );
+      const cwdOf = async (res: Response) => ((await res.json()) as { session: { cwd: string } }).session.cwd;
+      // A link to an unrelated folder: the daemon gets the folder's real path, not the link.
+      const plain = await start(link, "a");
+      expect(plain.status).toBe(201);
+      expect(await cwdOf(plain)).toBe(project);
+      // The swap after the check: Console still sends the path it checked.
+      swap = true;
+      const swapped = await start(link, "b");
+      expect(swapped.status).toBe(201);
+      expect(await cwdOf(swapped)).toBe(project);
+      expect(fs.realpathSync(link)).toBe(pkg);
+      swap = false;
+      // Now the link points at Console's checkout: refused before anything is sent.
+      expect((await start(link, "c")).status).toBe(400);
+      // A relative cwd would resolve against Console's own working directory: refused.
+      const relative = await start("project", "d");
+      expect(await relative.json()).toMatchObject({ code: "console.invalid_request", details: { cwd: "project" } });
+      // A cwd that does not exist on this machine, for this machine's daemon: refused (it could appear as a link).
+      const missing = await start(path.join(tmp, "not-yet"), "e");
+      expect(await missing.json()).toMatchObject({ details: { reason: "cwd_unresolvable" } });
+    } finally {
+      await app.close();
+      await daemon.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 

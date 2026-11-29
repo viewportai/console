@@ -8,7 +8,7 @@ import { ConsoleApiError, ConsoleClient } from "../client/index.js";
 import { type ConsoleApp, type ConsoleOptions, createConsole } from "../console.js";
 import { isConsoleError } from "../errors.js";
 import { formatFingerprint } from "../pairing/keys.js";
-import { readPrivateFile, resolveHome, writePrivateFile } from "../store/home.js";
+import { HomeLock, readPrivateFile, resolveHome, writePrivateFile } from "../store/home.js";
 import { CLI_LINKS_CAPPED } from "../store/home-guard.js";
 import { forgetKeychain } from "../store/identity.js";
 
@@ -123,6 +123,8 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
 interface ServerFile {
   url: string;
   pid: number;
+  /** The serving process's run id (`/health` sends it back), so `down` never signals a pid that was reused. */
+  run?: string;
 }
 
 /** `doctor`'s one-line summary of what hides Console's home from agents. */
@@ -218,7 +220,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
       case "forget":
         return await forget(home, flags, io);
       case "down":
-        return down(home, io);
+        return await down(home, io);
       case "logs": {
         const file = path.join(home, "console.log");
         io.out(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "No logs yet.");
@@ -438,7 +440,10 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
   try {
     const listening = await app.listen();
     await cliToken(app, home);
-    writePrivateFile(path.join(home, "server.json.tmp-swap"), JSON.stringify({ url: listening.url, pid: process.pid }));
+    writePrivateFile(
+      path.join(home, "server.json.tmp-swap"),
+      JSON.stringify({ url: listening.url, pid: process.pid, run: app.services.runId } satisfies ServerFile),
+    );
     fs.renameSync(path.join(home, "server.json.tmp-swap"), path.join(home, "server.json"));
     io.out(`Viewport Console  ${listening.url}`);
     let refusedHome = false;
@@ -540,19 +545,50 @@ function up(home: string, flags: Flags, io: CliIO): number {
   return 0;
 }
 
-function down(home: string, io: CliIO): number {
+/**
+ * Stop the Console serving this home, only once it is proven to be the process in server.json: the home's lock must
+ * be held (a free lock means no Console runs on this home, so the file is stale), and `/health` at the recorded URL
+ * must answer with the recorded run id. A server.json left by a crash, OOM kill or reboot names a pid the OS may have
+ * given to anything else; it is removed and nothing is signalled.
+ */
+async function down(home: string, io: CliIO): Promise<number> {
   const file = path.join(home, "server.json");
   if (!fs.existsSync(file)) {
     io.out("Console is not running.");
     return 0;
   }
-  const { pid } = JSON.parse(fs.readFileSync(file, "utf8")) as ServerFile;
-  try {
-    process.kill(pid, "SIGTERM");
-    io.out(`Stopped (pid ${pid}).`);
-  } catch {
+  const stale = (why: string) => {
     fs.rmSync(file, { force: true });
-    io.out("Console was not running; removed a stale server.json.");
+    io.out(`Console was not running (${why}); removed a stale server.json and signalled nothing.`);
+    return 0;
+  };
+  let server: ServerFile;
+  try {
+    server = JSON.parse(fs.readFileSync(file, "utf8")) as ServerFile;
+  } catch {
+    return stale("server.json is unreadable");
+  }
+  try {
+    HomeLock.acquire(home).release();
+    return stale("nothing holds the home's lock");
+  } catch {
+    // Held: a Console runs on this home. Check it is the one server.json names.
+  }
+  let run: string | null = null;
+  try {
+    run = (await fetch(new URL("/health", server.url), { signal: AbortSignal.timeout(2000) })).headers.get(
+      "x-viewport-console-run",
+    );
+  } catch {
+    run = null;
+  }
+  if (!server.run || run !== server.run || !Number.isInteger(server.pid) || server.pid <= 0)
+    return stale("the Console holding the home is not the one server.json names");
+  try {
+    process.kill(server.pid, "SIGTERM");
+    io.out(`Stopped (pid ${server.pid}).`);
+  } catch {
+    return stale(`pid ${server.pid} is gone`);
   }
   return 0;
 }

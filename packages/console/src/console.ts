@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -84,6 +85,8 @@ export interface ConsoleOptions {
   tailscale?: TailscaleLocalApi;
   /** This machine's own addresses, for the Tailscale proof (tests); else every interface's. */
   localAddresses?: () => Iterable<string>;
+  /** Test hook: called with the resolved session cwd after Console checked it, before it sends session.start. */
+  onCwdChecked?: (cwd: string) => void;
   /** Folders of code Console runs (tests); else derived from what the running module resolves. */
   protectedRoots?: readonly string[];
   cloudflareKeys?: JWTVerifyGetKey;
@@ -121,6 +124,15 @@ export interface ConsoleServices {
   inbox: Inbox;
   hooks: HitlHooks;
   origins: Origins;
+  /** A random id for this process's run: `/health` sends it, `serve` records it, `down` checks it before signalling. */
+  runId: string;
+  /**
+   * Whether a paired daemon is known to run on this machine: paired locally, named by this machine's daemon.json,
+   * or reached over loopback. False means unknown, not remote.
+   */
+  isLocalDaemon: (daemonId: string) => boolean;
+  /** Test hook: called with the resolved cwd after Console checked it and before it sends session.start. */
+  onCwdChecked?: (cwd: string) => void;
   /** Folders holding code Console runs (install-root.ts), computed once; no session may start in or around them. */
   protectedRoots: () => readonly string[];
   /** The built web UI, read into memory at start (never read from disk per request). */
@@ -373,6 +385,19 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       origins,
       homeGuard,
       web: webBundle,
+      runId: randomUUID(),
+      isLocalDaemon: (daemonId: string) => {
+        if (isLocalDaemon(daemonId)) return true;
+        const direct = registry.get(daemonId)?.direct_url;
+        if (!direct) return false;
+        try {
+          const host = new URL(direct).hostname.replace(/^\[|\]$/g, "");
+          return host === "localhost" || host === "::1" || /^127\./.test(host);
+        } catch {
+          return false;
+        }
+      },
+      ...(options.onCwdChecked ? { onCwdChecked: options.onCwdChecked } : {}),
       protectedRoots: () => (roots ??= options.protectedRoots ?? protectedRoots()),
       system: tokenPrincipal("app", ["read", "control", "approve", "admin"], null),
     };

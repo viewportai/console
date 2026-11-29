@@ -8,7 +8,7 @@ import { cwdReachesRoots, protectedRoots } from "../src/install-root.js";
 /**
  * The cwd guard is only as good as its list of folders. These tests run the built CLI (`dist/`, from `make build`)
  * in a child process and check what it really does: every file Node loads while Console serves sits in a protected
- * folder.
+ * folder, and `down` stops a live serve but never a pid a stale server.json names.
  */
 const pkg = fs.realpathSync(path.resolve(import.meta.dirname, ".."));
 const bin = path.join(pkg, "dist", "cli", "bin.js");
@@ -57,6 +57,19 @@ const exited = (child: ChildProcess) =>
     child.exitCode !== null ? resolve(child.exitCode) : child.once("exit", (code) => resolve(code)),
   );
 
+function cli(home: string, ...args: string[]) {
+  return new Promise<{ code: number | null; out: string }>((resolve) => {
+    const child = spawn(process.execPath, [bin, "--home", home, ...args], {
+      env: env(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.once("exit", (code) => resolve({ code, out }));
+  });
+}
+
 describe("what Console really runs", () => {
   it("loads every file from a protected folder", async () => {
     const home = scratch(os.homedir(), ".vpc-loads-");
@@ -73,5 +86,47 @@ describe("what Console really runs", () => {
     // The recorder itself lives in this checkout's test folder, which is protected like the rest.
     const outside = files.filter((f) => fs.existsSync(f) && cwdReachesRoots(f, roots) === undefined);
     expect(outside, `loaded from outside ${roots.join(", ")}`).toEqual([]);
+  }, 30_000);
+});
+
+describe("viewport-console down", () => {
+  it("never signals the pid of a stale server.json, and removes the file", async () => {
+    const home = scratch(os.homedir(), ".vpc-down-");
+    // Console exited without cleaning up (SIGKILL, OOM, reboot), and the OS gave its pid to something else.
+    const bystander = spawn("sleep", ["30"], { stdio: "ignore" });
+    children.push(bystander);
+    fs.writeFileSync(
+      path.join(home, "server.json"),
+      JSON.stringify({ url: "http://127.0.0.1:9/", pid: bystander.pid, run: "old-run" }),
+      { mode: 0o600 },
+    );
+    const { out } = await cli(home, "down");
+    expect(out).toMatch(/nothing holds the home's lock.*signalled nothing/);
+    expect(fs.existsSync(path.join(home, "server.json"))).toBe(false);
+    expect(bystander.exitCode).toBeNull();
+    expect(bystander.signalCode).toBeNull();
+  }, 30_000);
+
+  it("never signals when a Console holds the home but server.json names another process", async () => {
+    const home = scratch(os.homedir(), ".vpc-down-");
+    const { child, url } = await serve(home);
+    const bystander = spawn("sleep", ["30"], { stdio: "ignore" });
+    children.push(bystander);
+    fs.writeFileSync(path.join(home, "server.json"), JSON.stringify({ url, pid: bystander.pid, run: "not-this-run" }), {
+      mode: 0o600,
+    });
+    const { out } = await cli(home, "down");
+    expect(out).toMatch(/not the one server.json names/);
+    expect(bystander.exitCode).toBeNull();
+    expect(child.exitCode).toBeNull();
+  }, 30_000);
+
+  it("stops a live serve", async () => {
+    const home = scratch(os.homedir(), ".vpc-down-");
+    const { child } = await serve(home);
+    const { out } = await cli(home, "down");
+    expect(out).toMatch(/Stopped \(pid \d+\)/);
+    expect(await exited(child)).toBe(0);
+    expect(fs.existsSync(path.join(home, "server.json"))).toBe(false);
   }, 30_000);
 });

@@ -2,6 +2,8 @@
 
 [![ci](https://github.com/viewportai/console/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viewportai/console/actions/workflows/ci.yml)
 
+**Preview.** Console 0.1 is a preview: the API, the HTTP routes and the home layout may change in 0.1.x, and it has known limits, listed in [SECURITY.md](SECURITY.md#known-limits-in-010) and the [CHANGELOG](CHANGELOG.md#known-limits-in-010). Read them before you rely on it.
+
 A self-hosted control plane for the agents you run on your own machines and servers. One inbox for every approval
 they ask for, plus live sessions, eval runs and receipts you can verify.
 
@@ -13,14 +15,13 @@ continues and the answer is written to a hash-chained receipt log. The asking si
 
 **TypeScript:** approve a daemon agent's tool call through Console's typed client. Excerpt from
 [examples/ts/answer-daemon-approval/main.ts](examples/ts/answer-daemon-approval/main.ts): before it, the example
-pairs a real daemon running a scripted agent (`paired`), starts Console on a free port (`listening`), creates a
-token with the `approve` scope and a throwaway working folder for the agent (`workdir`), never Console's checkout.
-A bot with an approve token answers only the call it exists for.
+pairs a real daemon running a scripted agent (`paired`), starts Console on a free port (`listening`), and starts
+the agent's session (`session`) with an operator token, in a throwaway working folder, never Console's checkout.
+The bot's own token has only `read` and `approve`, and it answers only the call it exists for.
 
 <!-- region: examples/ts/answer-daemon-approval/main.ts#answer -->
 ```ts
 const vc = await connect({ url: listening.url, token });
-const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: workdir });
 for await (const item of vc.inbox.watch()) {
   // Answer only the call this bot exists for; any other item (another session, daemon or gate) waits for a person.
   if (item.session?.session_id !== session.id || item.action.tool_name !== "Bash") continue;
@@ -97,8 +98,8 @@ of every agent session's working directory, including a coding agent you run you
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
-| `core/` | viewportai/core | `bdfe65001e2f` |
-| `hitl/` | viewportai/hitl | `6beecb00a3ca` |
+| `core/` | viewportai/core | `48aa1e1d165c` |
+| `hitl/` | viewportai/hitl | `8909686d3bfe` |
 | `daemon/` | viewportai/daemon (the daemon's 0.32.0 rebuild) | `bdb12c0220d3` |
 | `evals/` | viewportai/evals | `0553de7ed996` (the web UI links `evals/viewer`) |
 
@@ -110,8 +111,8 @@ Clone them into one folder, then build each sibling first (`.github/workflows/ci
 ```bash
 mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
-git clone git@github.com:viewportai/core.git && git -C core checkout bdfe65001e2f
-git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 6beecb00a3ca
+git clone git@github.com:viewportai/core.git && git -C core checkout 48aa1e1d165c
+git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 8909686d3bfe
 git clone git@github.com:viewportai/daemon.git && git -C daemon checkout bdb12c0220d3
 git clone git@github.com:viewportai/evals.git && git -C evals checkout 0553de7ed996
 
@@ -211,8 +212,9 @@ alias viewport-daemon="node $PWD/../daemon/dist/cli/bin.js"
    Console finds the port on its own. A `command` session only streams its output: that runner never asks for
    approval. Approvals come from agent sessions (`claude-code` below) or from step 2's scripted agent; answer them in
    the browser session `serve` opened. Console warns that only this daemon verified its home, so the CLI's token and
-   its `viewport-console open` links can only read here. Clean up with
-   `viewport-console down`, `viewport-daemon down` and `rm -rf ~/vpc-try ~/.viewport/vpd-try ~/vp-demo`. The
+   its `viewport-console open` links can only read here. Clean up with Ctrl-C in the `serve` shell
+   (`viewport-console down` is for a Console started with `up`), `viewport-daemon down` and
+   `rm -rf ~/vpc-try ~/.viewport/vpd-try ~/vp-demo`. The
    [docs quickstart](docs/quickstart.mdx) walks through this step by step.
 
    Only the daemon started here hides these homes. Any daemon you already run hides neither: its agents can read

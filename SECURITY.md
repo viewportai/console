@@ -26,9 +26,15 @@ In scope: this package (server, web UI, CLI, client) and its use of the daemon w
 HITL and Evals have their own repositories and policies. Out of scope by design: hiding metadata (hub ids, sizes,
 timing) from a relay operator.
 
-## Known limits
+## Known limits in 0.1.0
 
-These are known and deliberate, or not fixed yet. Each says what to do about it.
+Console 0.1 is a preview. These are known and deliberate, or not fixed yet. Each says what to do about it.
+
+- **The daemon's agent isolation is experimental and best-effort, not a security boundary.** Several protections
+  below (hiding Console's home from agents, keeping agents out of the folders that hold Console's code) rely on the
+  daemon's child isolation, which the daemon labels experimental and best-effort in 0.1. The hard boundaries are
+  approvals, pairing and the encrypted channel. Run agents you do not trust as a separate OS user, in a container,
+  or on another machine.
 
 - **The trust boundary is your OS user.** Anything running as the same OS account as Console can read its home
   and act as Console, including approving tool calls. The daemon's sandbox is what keeps agents out. For agents you
@@ -38,8 +44,8 @@ These are known and deliberate, or not fixed yet. Each says what to do about it.
   and only for a home that daemon knows: `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` in that daemon's
   environment, or a home Console named when pairing with it locally. Use the default home, or
   `export VIEWPORT_CONSOLE_HOME=<dir>` for the daemon and Console both, and check `viewport-console doctor`.
-- **Console's code must not live where agents can write.** No daemon protects Console's code from agent writes yet
-  (only its home from reads). Console runs code from its checkout (`dist/`, `node_modules`) and, from source, from
+- **Console's code must not live where agents can write.** No daemon protects Console's code from agent writes in
+  0.1.0 (only its home from reads); registering these folders with the daemon is planned for 0.1.x. Console runs code from its checkout (`dist/`, `node_modules`) and, from source, from
   the sibling checkouts it links, each whole with its own `node_modules` (`core/`, `hitl/`, `daemon/`), and `make
   build` bundles `evals/`'s viewer into the web UI. An agent whose session working directory is,
   contains or sits inside any of them, or that can otherwise write them, can change what Console runs on its next
@@ -47,10 +53,14 @@ These are known and deliberate, or not fixed yet. Each says what to do about it.
   working directory: start sessions in a separate folder. Temp folders (the OS temp dir, `/tmp`, `/private/tmp`,
   `/var/folders`) count as agent-writable whatever the cwd, since the daemon lets every agent write them: never
   install or clone Console or its siblings there. Console refuses to start a session, on any daemon, whose cwd
-  reaches one of those folders (`cwd_reaches_console_install`): it compares by device and inode, so symbolic links
-  and a case-insensitive volume change nothing, and it checks every daemon because it cannot always tell one on
-  this machine from one elsewhere (a daemon on another machine whose cwd also exists here and reaches them is
-  refused too). It reads its web UI into memory at start, so a write changes nothing served until a restart, and
+  reaches one of those folders (`cwd_reaches_console_install`). It resolves the cwd to its real path once, checks
+  that path by device and inode (so a case-insensitive volume and links present at the check are seen through), and
+  sends the daemon exactly that path, never the one it was given. It checks every daemon because it cannot always
+  tell one on this machine from one elsewhere (a daemon on another machine whose cwd also exists here and reaches
+  them is refused too). The residual: an agent that can write an ancestor of a session's cwd can still swap a
+  directory component for a link in the moment between Console's check and the daemon's spawn. The full fix is the
+  daemon write-denying these folders and opening the cwd without following links, planned for 0.1.x together with
+  the daemon; until then this window stays open. It reads its web UI into memory at start, so a write changes nothing served until a restart, and
   `doctor` lists every protected folder and flags one inside a temp folder. Console cannot see a session started
   on the daemon directly, or a coding agent you run yourself in `core/` or `console/`: keep those out of these
   folders too.

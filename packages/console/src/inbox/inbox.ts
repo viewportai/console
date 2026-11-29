@@ -26,8 +26,11 @@ import { defined } from "../util/object.js";
 import { isValidReason } from "../util/text.js";
 import type { AnswerInput, AnswerResult, InboxItem, InboxStatus } from "./item.js";
 
-/** Gate rejections worth answering again: they say nothing about the decision (hitl 297db33). */
-const RETRYABLE_REJECTIONS = new Set(["hitl.identity_unavailable"]);
+/**
+ * Gate rejections worth answering again: they say nothing about the decision (hitl 297db33), or refused only how
+ * this answer was sent (an edit that still carries a redaction marker: answer again without it).
+ */
+const RETRYABLE_REJECTIONS = new Set(["hitl.identity_unavailable", "hitl.edit_touches_redacted"]);
 
 /** Plain words for the gate's rejection codes (DESIGN 6.3 step 5: "shown with the code and plain words"). */
 const REJECTION_MESSAGES: Record<string, string> = {
@@ -37,6 +40,8 @@ const REJECTION_MESSAGES: Record<string, string> = {
   "hitl.digest_mismatch": "The action changed at the gate since it was shown.",
   "hitl.expired": "The approval expired at the gate.",
   "hitl.edits_redacted": "Edits are not allowed on redacted arguments.",
+  "hitl.edit_touches_redacted":
+    "The gate refused the edit: it still contains a redacted value, which would run in place of the secret. Approve without editing, or deny.",
   "hitl.not_found": "The gate does not know this approval.",
   "hitl.too_large":
     "The gate refused the answer as too large (its body limit is 1,000,000 bytes); shorten the reason or the edited args.",
@@ -1170,6 +1175,15 @@ export class Inbox {
         code: "hitl.not_found",
         message: "The gate does not know this approval.",
       });
+    // 422: the gate refused this answer as sent (an edit that still carries a redaction marker). Final for this
+    // answer, and the approval stays pending at the gate: a person can answer again without the edit.
+    if (response.status === 422) {
+      const refused = (await response.json().catch(() => ({}))) as { code?: unknown; message?: unknown };
+      return this.#hitlRejected(row, stored, {
+        code: typeof refused.code === "string" ? refused.code : "hitl.rejected",
+        message: typeof refused.message === "string" ? refused.message : "The gate refused the answer.",
+      });
+    }
     if (!response.ok)
       return this.#retry(row, { code: "console.source_unreachable", message: `The gate answered ${response.status}.` });
     let reply: { status?: string; approval_status?: string; code?: string };

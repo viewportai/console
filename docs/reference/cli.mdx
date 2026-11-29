@@ -28,7 +28,7 @@ only, or unprotected) and whether the CLI token is full or read only.
 | Command | Does |
 |---|---|
 | `serve` | Run in the foreground: bind, pair the local daemon, and sign you in (opens the browser in a terminal; `--no-open` prints the link). It adds no sources; use `sources add` |
-| `up`, `down`, `logs` | Run as a background process; stop it; print `<home>/console.log` |
+| `up`, `down`, `logs` | Run as a background process; stop it; print `<home>/console.log`. `down` signals only a Console it can prove is the one `<home>/server.json` names (the home's lock is held and `/health` at the recorded URL answers with the recorded run id); a stale server.json (after a crash or reboot) is removed and nothing is signalled |
 | `open` | Print a new single-use sign-in link (local mode); in a terminal it also opens it, `--no-open` only prints |
 | `pair [<link>] [--replace]` | Pair a daemon from a link (`--replace` re-pairs one already paired); with no link, the daemon running as this user |
 | `daemons` | List paired daemons with connection state and fingerprint |

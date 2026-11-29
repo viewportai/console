@@ -167,6 +167,25 @@ describe("inbox: HITL outcomes over the webhook path", () => {
     replies.push(json(200, { status: "accepted", approval_status: "approved" }));
     expect((await identity.item.approve()).outcome).toBe("decided");
 
+    // An edit the gate refuses because it still carries a redaction marker: 422 with the code, final for that answer,
+    // and the item stays pending, so a person can answer again without the edit.
+    const marked = await hitl(tc, "apr_e");
+    replies.push(
+      json(422, {
+        status: "rejected",
+        approval_status: "pending",
+        code: "hitl.edit_touches_redacted",
+        message: "This edit still contains a redacted value; approve without editing, or deny",
+      }),
+    );
+    expect(await marked.item.approve({ editedArgs: { amount: 3 } })).toMatchObject({
+      outcome: "rejected",
+      error: { code: "hitl.edit_touches_redacted", message: expect.stringMatching(/Approve without editing, or deny/) },
+    });
+    expect((await marked.admin.inbox.get(marked.item.key)).status).toBe("pending");
+    replies.push(json(200, { status: "accepted", approval_status: "approved" }));
+    expect((await marked.item.approve()).outcome).toBe("decided");
+
     const big = await hitl(tc, "apr_b");
     replies.push(json(413, { error: "too_large" }));
     expect(await big.item.approve()).toMatchObject({ outcome: "rejected", error: { code: "hitl.too_large" } });

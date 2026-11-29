@@ -29,12 +29,17 @@ const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "vpc-agent-"));
 try {
   const { daemon: paired } = await app.daemons.pair((await daemon.pair()).link);
   const listening = await app.listen({ port: 0 });
-  // A token may answer approvals only when an admin gave it the `approve` scope (DESIGN 1.4).
-  const { token } = await app.tokens.create("release-bot", ["read", "control", "approve"]);
+  // An operator token starts the session; the bot's token can only read and answer approvals. A token may answer
+  // only when an admin gave it the `approve` scope (DESIGN 1.4).
+  const operator = await connect({
+    url: listening.url,
+    token: (await app.tokens.create("ops", ["read", "control"])).token,
+  });
+  const token = (await app.tokens.create("release-bot", ["read", "approve"])).token;
+  const session = await operator.sessions.start(paired.daemon_id, { runner: "agent", cwd: workdir });
 
   // #region answer
   const vc = await connect({ url: listening.url, token });
-  const session = await vc.sessions.start(paired.daemon_id, { runner: "agent", cwd: workdir });
   for await (const item of vc.inbox.watch()) {
     // Answer only the call this bot exists for; any other item (another session, daemon or gate) waits for a person.
     if (item.session?.session_id !== session.id || item.action.tool_name !== "Bash") continue;

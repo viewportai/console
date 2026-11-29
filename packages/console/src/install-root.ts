@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ConsoleError } from "./errors.js";
 
 /**
  * Console's install root: the `@viewportai/console` package folder the running code was loaded from (it holds
@@ -210,4 +211,27 @@ export function agentWritableTempRoots(tmpdir: string = os.tmpdir()): string[] {
 export function installTempRoot(root: string, tmpdir?: string): string | undefined {
   const r = real(root);
   return agentWritableTempRoots(tmpdir).find((t) => within(r, t) || within(root, t));
+}
+
+/**
+ * The cwd a session is checked with and started in: its real path on this machine, symbolic links resolved once. A
+ * relative cwd is refused (it would resolve against Console's own working directory). A cwd that does not exist here
+ * is refused for a daemon known to run on this machine (the agent could create it as a link in the window before the
+ * spawn); for any other daemon it may be a path on that machine, so it is sent as given and checked by its nearest
+ * existing folder here.
+ */
+export function resolveSessionCwd(cwd: string, local: boolean): string {
+  if (!path.isAbsolute(cwd))
+    throw new ConsoleError("console.invalid_request", "cwd must be an absolute path.", { details: { cwd } });
+  try {
+    return fs.realpathSync(cwd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if ((code === "ENOENT" || code === "ENOTDIR") && !local) return path.resolve(cwd);
+    throw new ConsoleError(
+      "console.invalid_request",
+      `The session cwd ${cwd} does not exist on this machine${code && code !== "ENOENT" ? ` (${code})` : ""}. Start the session in an existing project folder.`,
+      { details: { reason: "cwd_unresolvable", cwd } },
+    );
+  }
 }
