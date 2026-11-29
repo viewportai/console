@@ -33,12 +33,15 @@ export function Conversation({
   session,
   daemonId,
   control,
+  lineEnding,
 }: {
   rows: ConversationRow[];
   loading: boolean;
   session: SessionView;
   daemonId: string;
   control: boolean;
+  /** A command session: input is a line for the program (`\n` on a pipe, `\r` on a pty). Agents take text. */
+  lineEnding?: "\n" | "\r";
 }) {
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -80,7 +83,14 @@ export function Conversation({
           <div ref={end} />
         </ol>
       </div>
-      {canInput && <InputBar daemonId={daemonId} sessionId={session.id} waiting={session.status === "waiting_input"} />}
+      {canInput && (
+        <InputBar
+          daemonId={daemonId}
+          sessionId={session.id}
+          waiting={session.status === "waiting_input"}
+          lineEnding={lineEnding}
+        />
+      )}
     </div>
   );
 }
@@ -415,7 +425,17 @@ function Row({ row, daemonId }: { row: ConversationRow; daemonId: string }) {
 }
 
 /** Send text to the agent (`session.input { text }`). One request id per send, so a retry is deduped. */
-function InputBar({ daemonId, sessionId, waiting }: { daemonId: string; sessionId: string; waiting: boolean }) {
+function InputBar({
+  daemonId,
+  sessionId,
+  waiting,
+  lineEnding,
+}: {
+  daemonId: string;
+  sessionId: string;
+  waiting: boolean;
+  lineEnding?: "\n" | "\r";
+}) {
   const { client } = useApp();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -426,7 +446,8 @@ function InputBar({ daemonId, sessionId, waiting }: { daemonId: string; sessionI
     setBusy(true);
     setError(null);
     try {
-      await client.sessions.input(daemonId, sessionId, { text }, requestId);
+      // A command reads lines: end the input like Enter would, or the program never sees it.
+      await client.sessions.input(daemonId, sessionId, { text: lineEnding ? `${text}${lineEnding}` : text }, requestId);
       setText("");
       setRequestId(crypto.randomUUID());
     } catch (e) {
@@ -447,7 +468,7 @@ function InputBar({ daemonId, sessionId, waiting }: { daemonId: string; sessionI
         <textarea
           className="field min-h-[40px] flex-1 resize-none"
           rows={1}
-          placeholder={waiting ? "The agent is waiting for you" : "Message the agent"}
+          placeholder={lineEnding ? "Send input" : waiting ? "The agent is waiting for you" : "Message the agent"}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -459,7 +480,7 @@ function InputBar({ daemonId, sessionId, waiting }: { daemonId: string; sessionI
               void send();
             }
           }}
-          aria-label="Message the agent"
+          aria-label={lineEnding ? "Send input" : "Message the agent"}
         />
         <Button type="submit" size="md" loading={busy} disabled={!text.trim()} aria-label="Send">
           <RiSendPlaneLine size={15} /> <span className="hidden sm:inline">Send</span>

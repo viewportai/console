@@ -459,7 +459,7 @@ export class DaemonHub {
 
   // ---- requests ----------------------------------------------------------------------------------------
 
-  /** Send a request to an online daemon. Throws `console.daemon_offline` or `console.daemon_error`. */
+  /** Send a request to an online daemon. Throws `console.daemon_offline`, a daemon refusal (`daemon.*`), or `console.daemon_error`. */
   async request<T extends RequestType>(
     daemonId: string,
     body: RequestBody<T>,
@@ -600,11 +600,16 @@ const offline = (daemonId: string) =>
 /** Map transport and daemon errors to Console's codes, keeping the daemon's code in `details`. */
 export function toConsole(error: unknown, daemonId: string): ConsoleError {
   if (error instanceof ConsoleError) return error;
+  // The daemon answered with a refusal: pass its own code and message through, with its details (DESIGN 12).
   if (error instanceof DaemonRequestError)
-    return new ConsoleError("console.daemon_error", error.message, {
-      details: { daemon_id: daemonId, daemon: error.toJSON() },
-      cause: error,
-    });
+    return new ConsoleError(
+      error.code.startsWith("daemon.") ? (error.code as `daemon.${string}`) : "console.daemon_error",
+      error.message,
+      {
+        details: { ...(error.details ?? {}), daemon_id: daemonId, daemon: error.toJSON() },
+        cause: error,
+      },
+    );
   if (error instanceof TransportError)
     return new ConsoleError("console.daemon_offline", error.message, {
       details: { daemon_id: daemonId, transport: error.toJSON() },

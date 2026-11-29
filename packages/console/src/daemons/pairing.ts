@@ -34,6 +34,40 @@ const claimedCode = (error: unknown): string | undefined =>
     ? ((error.details?.reject as { code?: string } | undefined)?.code ?? undefined)
     : undefined;
 
+/**
+ * What a failed pairing means (DESIGN 4.2, 4.7), each with its own status. A daemon's refusal arrives as an
+ * unauthenticated `reject` frame (a relay could forge one), so every claimed reason is labeled unverified.
+ */
+/** The daemon's default Direct address, used for local pairing only when nothing better is known. */
+const DEFAULT_LOCAL_DIRECT = "ws://127.0.0.1:7070/v1/connect";
+
+export function pairFailure(error: unknown): ConsoleError {
+  const code = claimedCode(error);
+  if (code === "daemon.pair_offer_invalid")
+    return new ConsoleError(
+      "console.pair_link_used",
+      "This pairing link was already used or has expired (the daemon says so; unverified). If you did not use it, run `viewport-daemon peers ls` on the daemon and revoke anything you don't recognize.",
+      { details: { reject: { code }, unverified: true } },
+    );
+  if (code === "daemon.pair_not_confirmed")
+    return new ConsoleError(
+      "console.pair_not_confirmed",
+      "The daemon's operator did not confirm the pairing (unverified). The link is still valid until it expires: try again.",
+      { details: { reject: { code }, unverified: true, retry: true } },
+    );
+  if (code)
+    return new ConsoleError("console.pair_refused", `The daemon refused the pairing (unverified claim: ${code}).`, {
+      details: { reject: { code }, unverified: true },
+    });
+  if (error instanceof ConsoleError) return error;
+  if (error instanceof TransportError && error.code !== "console.daemon_offline")
+    return new ConsoleError("console.pair_failed", `The pairing handshake failed: ${error.message}`, {
+      details: { reason: error.code },
+    });
+  return new ConsoleError("console.pair_unreachable", "The daemon is unreachable.", {
+    details: { reason: "unreachable" },
+  });
+}
 /** Pairing flows A, B and C (DESIGN 4.2 to 4.5) against the `DaemonNetwork` seam. */
 export class Pairing {
   readonly name: string;
@@ -49,8 +83,12 @@ export class Pairing {
   }
 
   /** Parse and validate a link locally (no network), for the confirmation screen. */
-  async preview(text: string): Promise<PairingPreview> {
-    return previewPairing(this.#parse(text), this.o.identity.peerId);
+  /** The confirmation data, plus the existing pairing when this daemon is already paired (so the UI can ask). */
+  async preview(text: string): Promise<PairingPreview & { already_paired?: { role: DaemonRecord["role"] } }> {
+    const link = this.#parse(text);
+    const preview = await previewPairing(link, this.o.identity.peerId);
+    const existing = this.o.registry.get(await daemonIdOf(link.daemonPublicKey));
+    return existing ? { ...preview, already_paired: { role: existing.role } } : preview;
   }
 
   #parse(text: string): PairLink {
@@ -65,9 +103,18 @@ export class Pairing {
   }
 
   /** Flow A and B: redeem a link. Direct first, aborted before relay is tried, so two handshakes never race. */
-  async pair(text: string): Promise<PairResult> {
+  async pair(text: string, options: { replace?: boolean } = {}): Promise<PairResult> {
     const link = this.#parse(text);
     const daemonId = await daemonIdOf(link.daemonPublicKey);
+    // A link does not carry its role, and the daemon commits the pairing during the handshake. So an existing
+    // pairing is replaced only on an explicit request, never silently by whatever role a new link grants.
+    const existing = this.o.registry.get(daemonId);
+    if (existing && options.replace !== true)
+      throw new ConsoleError(
+        "console.conflict",
+        `${existing.label ?? existing.name ?? daemonId} is already paired as ${existing.role}. Pairing this link replaces that pairing with the role the link grants, which is known only after pairing (it may be lower). Pair again with replace to continue.`,
+        { details: { reason: "already_paired", daemon_id: daemonId, role: existing.role } },
+      );
     const targets = (["direct", "relay"] as const).filter((t) => (t === "direct" ? link.directUrl : link.relayUrl));
     let lastError: unknown;
     for (const target of targets) {
@@ -81,7 +128,12 @@ export class Pairing {
         if (claimedCode(error)) break; // the daemon (or something claiming to be it) answered: do not try another target
         continue;
       }
-      return this.#complete(link, daemonId, channel);
+      const result = await this.#complete(link, daemonId, channel);
+      if (existing && existing.role === "controller" && result.daemon.role === "viewer")
+        result.warnings.push(
+          `The role changed from controller to viewer: Console can no longer control ${result.daemon.name ?? daemonId}.`,
+        );
+      return result;
     }
     throw this.#failure(lastError);
   }
@@ -221,27 +273,7 @@ export class Pairing {
   }
 
   #failure(error: unknown): ConsoleError {
-    const code = claimedCode(error);
-    if (code === "daemon.pair_offer_invalid")
-      return new ConsoleError(
-        "console.pair_failed",
-        "This link is used or expired. If you did not use it, run `viewport-daemon peers` on the daemon and revoke anything you don't recognize.",
-        { details: { reject: { code }, unverified: true } },
-      );
-    if (code === "daemon.pair_not_confirmed")
-      return new ConsoleError(
-        "console.pair_failed",
-        "The daemon's operator did not confirm the pairing (unverified). The link is still valid until it expires: try again.",
-        { details: { reject: { code }, unverified: true, retry: true } },
-      );
-    if (code)
-      return new ConsoleError("console.pair_failed", `The pairing was refused (unverified claim: ${code}).`, {
-        details: { reject: { code }, unverified: true },
-      });
-    if (error instanceof ConsoleError) return error;
-    return new ConsoleError("console.pair_failed", "The daemon is unreachable.", {
-      details: { reason: "unreachable" },
-    });
+    return pairFailure(error);
   }
 
   /** Flow C (DESIGN 4.5): the daemon running as this OS user, over its local socket. */
@@ -254,11 +286,20 @@ export class Pairing {
       );
     try {
       const hello = await local.hello();
+      // Where the daemon really listens: config first, then what the daemon recorded; the default only as a guess.
+      if (this.o.localDirectUrl === undefined && local.directUrl === null)
+        throw new ConsoleError(
+          "console.pair_unreachable",
+          "The daemon on this machine runs with Direct off, and local pairing redeems its link over Direct. Start the daemon with Direct on, or pair through a relay link (viewport-daemon pair).",
+          { details: { reason: "direct_off" } },
+        );
+      const directUrl = this.o.localDirectUrl ?? local.directUrl ?? DEFAULT_LOCAL_DIRECT;
+      const guessed = this.o.localDirectUrl === undefined && local.directUrl === undefined;
       let offer: { link: string };
       try {
         offer = await local.offer({
           role: "controller",
-          direct_url: this.o.localDirectUrl ?? "ws://127.0.0.1:7070/v1/connect",
+          direct_url: directUrl,
           name: hello.daemon.name,
           ttl_ms: 30_000,
         });
@@ -273,7 +314,12 @@ export class Pairing {
       const link = this.#parse(offer.link);
       if ((await daemonIdOf(link.daemonPublicKey)) !== hello.daemon.id)
         throw new ConsoleError("console.pair_failed", "The local daemon's link names a different daemon key.");
-      const result = await this.pair(offer.link);
+      // The local daemon always offers a controller pairing, so replacing an existing one never lowers it.
+      const result = await this.pair(offer.link, { replace: true });
+      if (guessed)
+        result.warnings.push(
+          `Could not read the daemon's Direct address (daemon.json in its home), so Console assumed ${DEFAULT_LOCAL_DIRECT}. Set daemon.local_direct_url in console.yaml if it listens elsewhere.`,
+        );
       if (hello.child_isolation === "none")
         result.warnings.push(
           "This daemon reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key, and act as Console.",

@@ -37,6 +37,7 @@ import type { ReceiptSearch } from "../../router";
 import { RECEIPT_RANGES } from "../../router";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
+import { personLabel } from "../inbox/model";
 import { chainOf, filterReceipts, hashedFields, lifecycles, resultOf, toJsonl, toolOf } from "./model";
 
 const KINDS = [
@@ -475,6 +476,7 @@ function ChainChip({
 }
 
 function EntryTable({ list, sourceId }: { list: Receipt[]; sourceId: string }) {
+  const { me } = useApp();
   const parent = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const virtual = useVirtualizer({
@@ -533,7 +535,13 @@ function EntryTable({ list, sourceId }: { list: Receipt[]; sourceId: string }) {
                 {toolOf(r) ? <Visible text={toolOf(r)!} /> : ""}
               </span>
               <span className="hidden truncate font-mono text-muted md:block">
-                {typeof r.by === "string" ? <Visible text={r.by} /> : ""}
+                {typeof r.by === "string" ? (
+                  <span title={r.by}>
+                    <Visible text={personLabel(r.by, me.by)} />
+                  </span>
+                ) : (
+                  ""
+                )}
               </span>
               <span className="truncate text-right md:text-left">
                 <ResultLabel value={resultOf(r)} />
@@ -559,6 +567,7 @@ function ResultLabel({ value }: { value: string }) {
 }
 
 function LifecycleView({ list, sourceId }: { list: Receipt[]; sourceId: string }) {
+  const { me } = useApp();
   const { groups, other } = useMemo(() => lifecycles(list), [list]);
   return (
     <div className="scrollbar-thin h-full space-y-3 overflow-y-auto bg-bg p-4 md:p-6" data-testid="lifecycles">
@@ -592,7 +601,7 @@ function LifecycleView({ list, sourceId }: { list: Receipt[]; sourceId: string }
                   </span>
                   <span className="text-[11px] text-muted">
                     {resultOf(e) && <ResultLabel value={resultOf(e)} />}{" "}
-                    {typeof e.by === "string" && <Visible text={e.by} />}
+                    {typeof e.by === "string" && <Visible text={personLabel(e.by, me.by)} />}
                   </span>
                 </Link>
               </li>

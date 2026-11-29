@@ -120,6 +120,7 @@ export function EvalsSourcePage() {
       ) : (
         <div className="px-4 py-5 md:px-6" data-testid="evals-embed">
           <EvalsViewer
+            chrome="embedded"
             baseUrl={`/api/v1/sources/${encodeURIComponent(source.id)}/files/`}
             basePath={`/evals/${source.id}`}
             location={location}

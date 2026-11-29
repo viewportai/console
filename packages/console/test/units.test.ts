@@ -127,7 +127,7 @@ describe("SSRF guard (DESIGN 4.2)", () => {
       assertDialable("ws://nowhere.invalid/", async () => {
         throw new Error("ENOTFOUND");
       }),
-    ).rejects.toMatchObject({ code: "console.pair_failed", details: { reason: "unreachable" } });
+    ).rejects.toMatchObject({ code: "console.pair_unreachable", details: { reason: "unreachable" } });
   });
 });
 

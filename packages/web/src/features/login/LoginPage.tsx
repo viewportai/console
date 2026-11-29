@@ -7,6 +7,7 @@ import { CopyButton, ErrorState } from "../../components/kit";
 import { createClient } from "../../lib/app";
 import { clearCaptured, onFragment, readCaptured } from "../../lib/fragment";
 import { writeSessionToken } from "../../lib/session-token";
+import { whenVisible } from "../../lib/when-visible";
 import { Button } from "../../ui/button";
 
 type State = { step: "checking" } | { step: "exchanging" } | { step: "idle" } | { step: "error"; error: unknown };
@@ -27,6 +28,8 @@ export function LoginPage() {
 
   const exchange = async (token: string) => {
     setState({ step: "exchanging" });
+    // Only a visible, real navigation spends the single-use link (never a prerender or a background tab).
+    await whenVisible();
     try {
       const { session } = await ConsoleClient.signIn(window.location.origin, token);
       writeSessionToken(session);
@@ -49,8 +52,11 @@ export function LoginPage() {
     }
     // Proxy mode (or a session still valid): already signed in.
     createClient(undefined)
-      .me()
-      .then(go, () => setState({ step: "idle" }));
+      .session()
+      .then(
+        (s) => (s.signed_in ? go() : setState({ step: "idle" })),
+        () => setState({ step: "idle" }),
+      );
   }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: exchange is stable enough for an event handler

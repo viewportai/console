@@ -6,8 +6,8 @@ import { useApp } from "../../lib/app";
 import { installCspSafeStyleElements } from "../../lib/csp-styles";
 import { readThemePref, resolveTheme } from "../../lib/theme";
 import type { EventRecordLike } from "./model";
-import { outputBytes, toBase64Url } from "./model";
-import { OperatorInputGate } from "./terminal-input";
+import { forTerminal, outputBytes, toBase64Url } from "./model";
+import { InputBatcher, OperatorInputGate, PipeLineEditor } from "./terminal-input";
 
 // xterm writes CSS into <style> elements; route them through constructable sheets so `style-src 'self'` holds.
 installCspSafeStyleElements();
@@ -69,6 +69,7 @@ const DARK: ITheme = {
 export default function Terminal({
   outputs,
   outputRewinds,
+  pty: detectedPty,
   version,
   daemonId,
   sessionId,
@@ -77,12 +78,17 @@ export default function Terminal({
   /** The stream's `output` events in seq order (append-only between rewinds). */
   outputs: readonly EventRecordLike[];
   outputRewinds: number;
+  /** A pty session (raw output, keystrokes, resize) or a pipe session (CR LF output, line input with local echo). */
+  pty: boolean;
   version: number;
   daemonId: string;
   sessionId: string;
   interactive: boolean;
 }) {
   const { client } = useApp();
+  const [inputMode, setInputMode] = useState<"auto" | "pipe" | "pty">("auto");
+  const pty = inputMode === "auto" ? detectedPty : inputMode === "pty";
+  const [inputError, setInputError] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
   const written = useRef<{ count: number; rewinds: number }>({ count: 0, rewinds: 0 });
@@ -145,7 +151,10 @@ export default function Terminal({
       w.count = 0;
       w.rewinds = outputRewinds;
     }
-    for (let i = w.count; i < outputs.length; i++) t.write(outputBytes(outputs[i]!.event));
+    for (let i = w.count; i < outputs.length; i++) {
+      const event = outputs[i]!.event;
+      t.write(forTerminal(event.stream, outputBytes(event)));
+    }
     w.count = outputs.length;
   }, [outputs, outputRewinds, version]);
 
@@ -162,28 +171,77 @@ export default function Terminal({
     const events = ["keydown", "paste", "compositionend", "beforeinput", "input"] as const;
     for (const e of events) textarea?.addEventListener(e, mark, { capture: true });
     let lastSize = "";
+    let sending = Promise.resolve();
+    const report = (error: unknown) =>
+      setInputError(error instanceof Error ? error.message : "Input could not be delivered.");
+    const send = (data: string) => {
+      sending = sending
+        .then(async () => {
+          await client.sessions.input(daemonId, sessionId, { data_b64: toBase64Url(data) });
+          setInputError(null);
+        })
+        .catch(report);
+    };
+    const batcher = new InputBatcher(send);
+    const editor = new PipeLineEditor();
     const onData = t.onData((data) => {
       if (!gate.accept(data)) return;
-      void client.sessions.input(daemonId, sessionId, { data_b64: toBase64Url(data) }).catch(() => undefined);
-      // The remote pty follows the controller's window once they type.
+      if (!pty) {
+        // A pipe has no tty: echo and edit the line here, send it whole with \n on Enter.
+        const { echo, send: lines, interrupt } = editor.feed(data);
+        if (echo) t.write(echo);
+        for (const line of lines) send(line);
+        if (interrupt) void client.sessions.interrupt(daemonId, sessionId).catch(report);
+        return;
+      }
+      batcher.push(data);
+      // The remote pty follows the controller's window once they type (pipes have no window to resize).
       const key = `${t.cols}x${t.rows}`;
       if (key !== lastSize) {
         lastSize = key;
-        void client.sessions.resize(daemonId, sessionId, t.cols, t.rows).catch(() => undefined);
+        void client.sessions.resize(daemonId, sessionId, t.cols, t.rows).catch(report);
       }
     });
     return () => {
+      batcher.drain();
       onData.dispose();
       for (const e of events) textarea?.removeEventListener(e, mark, { capture: true });
       t.options.disableStdin = true;
     };
-  }, [interactive, client, daemonId, sessionId]);
+  }, [interactive, pty, client, daemonId, sessionId]);
 
   const hasOutput = outputs.length > 0;
   return (
     <div className="relative flex h-full min-h-0 flex-col">
+      {inputError && (
+        <div role="alert" className="px-4 py-2 text-sm text-danger-ink">
+          Input failed: {inputError.replace(/\.$/, "")}. Check the session before sending again.
+        </div>
+      )}
+      {interactive && (
+        <label className="flex items-center gap-2 border-b border-border px-4 py-1.5 text-xs text-muted">
+          Input mode
+          <select
+            aria-label="Terminal input mode"
+            className="field w-auto"
+            value={inputMode}
+            onChange={(e) => setInputMode(e.target.value as "auto" | "pipe" | "pty")}
+          >
+            <option value="auto">From output ({detectedPty ? "terminal" : "line input"})</option>
+            <option value="pipe">Line input (pipes)</option>
+            <option value="pty">Keystrokes (PTY)</option>
+          </select>
+          {outputs.length === 0 && <span>No output yet; choose the mode used to start this session.</span>}
+        </label>
+      )}
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-1.5 text-[11.5px] text-muted md:px-6">
-        <span>{interactive ? "Click the terminal and type: keystrokes go to the session." : "Read only."}</span>
+        <span>
+          {!interactive
+            ? "Read only."
+            : pty
+              ? "Click the terminal and type: keystrokes go to the session."
+              : "Click the terminal and type a line: Enter sends it to the program's input."}
+        </span>
         {size && (
           <span className="font-mono">
             {size.cols}×{size.rows}

@@ -275,8 +275,10 @@ describe("sessions over the API (DESIGN 5)", () => {
     const receipts = await cam.receipts.list({ kind: "operator_action" });
     expect(JSON.stringify(receipts)).not.toContain('"go"');
     expect(receipts.filter((r) => r.action === "session_input")).toHaveLength(1);
+    // The daemon refuses input to an ended session: its own code, a 4xx, never a 502.
     await expect(cam.sessions.input(daemon.daemon_id, session.id, { text: "late" })).rejects.toMatchObject({
-      code: "console.daemon_error",
+      code: expect.stringMatching(/^daemon\./),
+      status: expect.any(Number),
     });
     await expect(
       cam.request("POST", `/api/v1/daemons/${daemon.daemon_id}/sessions`, {

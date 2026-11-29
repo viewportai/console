@@ -370,9 +370,13 @@ export function DaemonDetailPage() {
             </KV>
             <KV label="Connection">
               {info.label}
-              {d.last_seen_at && (
-                <span className="block text-xs text-muted">last seen {formatTime(d.last_seen_at)}</span>
-              )}
+              <span className="block text-xs text-muted" data-testid="last-seen">
+                {d.online || d.connection.status === "online"
+                  ? "online now"
+                  : d.last_seen_at
+                    ? `last seen ${formatTime(d.last_seen_at)}`
+                    : "never seen"}
+              </span>
             </KV>
             <KV label="Reach it via">
               <span className="block font-mono text-[12px]">direct {d.targets.direct ?? "none"}</span>
@@ -412,7 +416,8 @@ export function DaemonDetailPage() {
                         {r.available ? (
                           <span className="text-success-ink">available</span>
                         ) : (
-                          <span className="text-muted">
+                          // Long daemon reasons stay inside the cell: two lines, the full text on hover.
+                          <span className="line-clamp-2 max-w-[360px] text-muted" title={r.reason ?? undefined}>
                             unavailable
                             {r.reason && (
                               <>

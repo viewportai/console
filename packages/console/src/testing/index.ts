@@ -179,7 +179,7 @@ export async function createTestConsole(
       await network.add(daemon);
       daemons.push(daemon);
       const { link } = await daemon.offer({ ...(role ? { role } : {}) });
-      const result = await app.daemons.pair(link);
+      const result = await app.daemons.pair(link, { replace: true });
       await settle();
       return Object.assign(daemon, {
         daemon_id: result.daemon.daemon_id,

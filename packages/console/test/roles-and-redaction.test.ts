@@ -98,7 +98,7 @@ describe("an ambiguous re-pair is verified with the link's targets", () => {
     const ambiguous = async (name: string, offline: boolean) => {
       const offer = await daemon.offer({ name });
       daemon.faults.pause();
-      const pairing = tc.app.daemons.pair(offer.link).catch((e: unknown) => e);
+      const pairing = tc.app.daemons.pair(offer.link, { replace: true }).catch((e: unknown) => e);
       await new Promise((r) => setTimeout(r, 20));
       if (offline) daemon.faults.offline(true);
       daemon.faults.drop();
@@ -110,7 +110,7 @@ describe("an ambiguous re-pair is verified with the link's targets", () => {
     expect(registry.get(id)?.name).toBe("renamed");
     expect(hub.isOnline(id)).toBe(true);
     const failed = await ambiguous("never", true);
-    expect(failed).toMatchObject({ code: "console.pair_failed" });
+    expect(failed).toMatchObject({ code: "console.pair_unreachable" });
     expect(registry.get(id)?.name).toBe("renamed");
     expect(registry.pending()).toEqual([]);
     daemon.faults.offline(false);

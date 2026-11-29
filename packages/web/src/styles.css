@@ -71,6 +71,29 @@
     @apply border-b-0;
   }
 
+  /* Narrow screens: a ruled table becomes one block per row, each cell labeled (data-label). */
+  @media (max-width: 639px) {
+    .vt-stack thead {
+      @apply hidden;
+    }
+    .vt-stack,
+    .vt-stack tbody,
+    .vt-stack tr,
+    .vt-stack td {
+      @apply block w-full;
+    }
+    .vt-stack tr {
+      @apply border-b border-border px-3 py-2.5 last:border-b-0;
+    }
+    .vt-stack td {
+      @apply h-auto border-0 px-0 py-0.5 text-left;
+    }
+    .vt-stack td[data-label]::before {
+      content: attr(data-label);
+      @apply block text-[11px] text-muted;
+    }
+  }
+
   .kbd {
     @apply inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm border border-border-strong/70 bg-surface px-1 font-mono text-[10.5px] leading-none text-muted;
   }

@@ -185,6 +185,9 @@ interface Peer extends PeerInfo {
 }
 
 /** Fault injection for tests: what a hostile relay or a flaky network can do. */
+/** The daemon's default Direct address. */
+const DEFAULT_DIRECT_URL = "ws://127.0.0.1:7070/v1/connect";
+
 export interface InProcessFaults {
   /** The next connect or pair attempt is answered with this unauthenticated `reject` frame. */
   reject(reject: ErrorShape): void;
@@ -288,9 +291,7 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
         daemonPublicKey: identity.publicKey,
         offerId,
         secret,
-        ...(targets.includes("direct")
-          ? { directUrl: this.options.directUrl ?? "ws://127.0.0.1:7070/v1/connect" }
-          : {}),
+        ...(targets.includes("direct") ? { directUrl: this.options.directUrl ?? DEFAULT_DIRECT_URL } : {}),
         ...(targets.includes("relay")
           ? {
               relayUrl: this.options.relayUrl ?? "wss://relay.invalid",
@@ -326,6 +327,7 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
     let opened: Promise<void> | undefined;
     const ready = () => (opened ??= channel.open());
     return {
+      directUrl: this.options.directUrl ?? DEFAULT_DIRECT_URL,
       hello: async () => {
         await ready();
         return channel.request({ type: "hello", protocols: [PROTOCOL_ID], client: { name: "console", version: "0" } });

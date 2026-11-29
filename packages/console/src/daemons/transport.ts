@@ -123,6 +123,11 @@ export interface PairChannel {
 
 /** `hello` and `pair.offer` over the daemon's local socket with the owner token (DESIGN 4.5). */
 export interface LocalDaemonAccess {
+  /**
+   * The daemon's own Direct URL, from `<daemon home>/daemon.json` (what `viewport-daemon status` reads): `null` when
+   * the daemon runs with Direct off, `undefined` when it could not be read.
+   */
+  directUrl?: string | null;
   hello(): Promise<ResultDataOf<"hello">>;
   offer(body: Omit<RequestBody<"pair.offer">, "type">): Promise<ResultDataOf<"pair.offer">>;
   close(): Promise<void>;

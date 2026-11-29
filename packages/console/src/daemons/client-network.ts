@@ -352,9 +352,22 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
         return undefined; // refused: not 0600 or not ours (DESIGN 4.5 step 1)
       }
       if (!token) return undefined;
-      return localSocket(path.join(home, "daemon.sock"), token);
+      const access = await localSocket(path.join(home, "daemon.sock"), token);
+      return access ? { ...access, directUrl: readDirectUrl(home) } : undefined;
     },
   };
+}
+
+/** The daemon's Direct URL from `<home>/daemon.json`: a string, `null` (Direct off), or undefined (unreadable). */
+function readDirectUrl(home: string): string | null | undefined {
+  try {
+    const text = readPrivateFile(path.join(home, "daemon.json"));
+    if (text === undefined) return undefined;
+    const state = JSON.parse(text) as { direct_url?: unknown };
+    return typeof state.direct_url === "string" || state.direct_url === null ? state.direct_url : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

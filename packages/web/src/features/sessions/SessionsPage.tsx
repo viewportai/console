@@ -60,6 +60,7 @@ export function SessionsPage() {
     [sessions.data, search.daemon, search.q, statusSet, tenant],
   );
   const now = useNow(15_000);
+  const filtered = Boolean(search.q || search.daemon || search.status);
   const set = (patch: Record<string, string | undefined>) =>
     void navigate({ search: (p) => ({ ...p, ...patch }), replace: true });
 
@@ -96,6 +97,8 @@ export function SessionsPage() {
           <input
             className="field h-8 pl-8"
             placeholder="Search name, cwd, id"
+            // Keyed on the URL value, so Clear filters empties the field too.
+            key={search.q ? "q" : "empty"}
             defaultValue={search.q ?? ""}
             onChange={(e) => set({ q: e.target.value || undefined })}
             aria-label="Search sessions"
@@ -137,6 +140,17 @@ export function SessionsPage() {
         <Empty
           icon={<RiTerminalBoxLine size={18} />}
           title={daemons.data?.length ? "No sessions match" : "No daemons yet"}
+          action={
+            filtered && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => set({ q: undefined, daemon: undefined, status: undefined })}
+              >
+                Clear filters
+              </Button>
+            )
+          }
         >
           {daemons.data?.length ? (
             "Sessions your daemons run show here live, across every machine."

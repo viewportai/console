@@ -172,3 +172,47 @@ describe("paging cursors", () => {
     expect(seen).toContain("/api/v1/sources/console/receipts?after=r1&limit=50");
   });
 });
+
+describe("daemon views", () => {
+  it("say whether a daemon is online now", async () => {
+    await using tc = await createTestConsole();
+    await tc.pairDaemon(createTestSupervisor({ runners: [runner()] }));
+    const admin = await tc.as("ana", "admin");
+    const [daemon] = await admin.daemons.list();
+    expect(daemon?.online).toBe(true);
+    expect(typeof daemon?.last_seen_at).toBe("string");
+  });
+});
+
+describe("signed-in state and re-pairing through the client", () => {
+  it("session() answers without a 401, signed in or not", async () => {
+    await using tc = await createTestConsole({ publicUrl: undefined, port: 7071 });
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const headers = new Headers(request.headers);
+      headers.set("host", "127.0.0.1:7071");
+      return tc.app.fetch(new Request(request, { headers }));
+    }) as typeof globalThis.fetch;
+    const anonymous = new ConsoleClient({ url: "http://127.0.0.1:7071", token: "", fetch });
+    expect(await anonymous.session()).toMatchObject({ signed_in: false, auth_mode: "local" });
+    const token = new URL(await tc.app.signInLink()).hash.slice("#t=".length);
+    const { session } = await ConsoleClient.signIn("http://127.0.0.1:7071", token, { fetch });
+    const signedIn = await new ConsoleClient({ url: "http://127.0.0.1:7071", token: session, fetch }).session();
+    expect(signedIn).toMatchObject({ signed_in: true, auth_mode: "local", me: { role: "admin" } });
+  });
+
+  it("preview() says already paired, and pair() replaces only with replace", async () => {
+    await using tc = await createTestConsole();
+    const daemon = await tc.pairDaemon(createTestSupervisor({ runners: [] }));
+    const admin = await tc.as("ada", "admin");
+    const { link } = await daemon.offer({ role: "viewer" });
+    expect((await admin.daemons.preview(link)).already_paired).toEqual({ role: "controller" });
+    await expect(admin.daemons.pair(link)).rejects.toMatchObject({
+      status: 409,
+      details: { reason: "already_paired" },
+    });
+    const replaced = await admin.daemons.pair(link, { replace: true });
+    expect(replaced.daemon.role).toBe("viewer");
+    expect(replaced.warnings.join(" ")).toMatch(/role changed from controller to viewer/);
+  });
+});

@@ -30,6 +30,19 @@ test("signs in with a one-time link: the token leaves the URL and lives in local
   await w.assertClean();
 });
 
+test("signed-out /login and /pair log nothing to the console", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("pageerror", (e) => errors.push(e.message));
+  for (const path of ["/login", "/pair", "/pair#v=1&k=x"]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { name: /Sign in/ })).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
 test("a signed-out browser lands on the sign-in page", async ({ page }) => {
   await page.goto("/sessions");
   await expect(page).toHaveURL(/\/login/);
@@ -69,7 +82,7 @@ test("answers a daemon approval from the inbox with the keyboard, and the receip
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("inbox-list").getByText(file)).toHaveCount(0);
   await page.goto("/receipts/console?kind=approval_response");
-  await expect(page.getByTestId("receipts-table")).toContainText("console:local");
+  await expect(page.getByTestId("receipts-table")).toContainText("you");
   await page.getByTestId("receipts-table").getByText("approval_response").first().click();
   await expect(page.getByTestId("canonical")).toContainText('"answer":"approve"');
   await page.goto("/receipts");
@@ -171,6 +184,88 @@ test("focus moving to Edit while Deny is armed disarms, so the hint never names 
   await expect(page.getByText(/to deny/)).toHaveCount(0);
 });
 
+test("a command session from the form: quoted words, a shell for &&, explicit terminal: false, readable output", async ({
+  page,
+}) => {
+  const w = await watchPage(page);
+  await signIn(page, "/sessions/new");
+  await page.getByLabel("Daemon", { exact: true }).selectOption({ label: "workstation" });
+  await page.getByLabel("Runner").selectOption("command");
+  await expect(page.getByLabel("Model (optional)")).toHaveCount(0);
+  const { project_dir } = await control<{ project_dir: string }>("/state");
+  await page.getByLabel("Working directory on the daemon's machine").fill(project_dir);
+  await page.getByLabel("Command").fill("echo 'hello from console' && echo second line");
+  await expect(page.getByTestId("argv-preview")).toContainText("echo 'hello from console' '&&' echo second line");
+  await expect(page.getByTestId("argv-preview")).toContainText("stay plain words");
+  await page.getByLabel(/Run through a shell/).check();
+  await expect(page.getByTestId("argv-preview")).toContainText(
+    "sh -c 'echo '\\''hello from console'\\'' && echo second line'",
+  );
+  const started = page.waitForRequest((r) => r.method() === "POST" && /\/sessions$/.test(new URL(r.url()).pathname));
+  await page.getByRole("button", { name: "Start session" }).click();
+  const body = (await started).postDataJSON() as { command: string; args: string[]; terminal: boolean };
+  expect(body).toMatchObject({
+    command: "sh",
+    args: ["-c", "echo 'hello from console' && echo second line"],
+    terminal: false,
+  });
+  await page.getByRole("tab", { name: /^Terminal/ }).click();
+  const term = page.getByTestId("terminal");
+  await expect(term).toContainText("hello from console");
+  await expect(term).toContainText("second line");
+  // Pipe output is drawn line by line, not as a staircase: each line starts at the left edge.
+  const rows = await term.locator(".xterm-rows > div").allTextContents();
+  expect(rows.find((r) => r.includes("second line"))?.startsWith("second line")).toBe(true);
+  await w.assertClean();
+});
+
+test("a refused start shows the daemon's message under the working directory and keeps the form", async ({ page }) => {
+  await signIn(page, "/sessions/new");
+  await page.getByLabel("Daemon", { exact: true }).selectOption({ label: "workstation" });
+  await page.getByLabel("Runner").selectOption("command");
+  await page.getByLabel("Working directory on the daemon's machine").fill("/System/Library");
+  await page.getByLabel("Command").fill("ls -la");
+  await page.getByRole("button", { name: "Start session" }).click();
+  await expect(page.getByTestId("cwd-refusal")).toBeVisible();
+  await expect(page.getByTestId("cwd-refusal")).toContainText(/System/);
+  // The daemon's own code, not a generic gateway error.
+  await expect(page.getByTestId("cwd-refusal")).toContainText(/daemon\./);
+  await expect(page).toHaveURL(/\/sessions\/new/);
+  await expect(page.getByLabel("Command")).toHaveValue("ls -la");
+  await expect(page.getByLabel("Working directory on the daemon's machine")).toHaveValue("/System/Library");
+});
+
+test("a pipe session takes typed lines: local echo, \\n on Enter, no resize, and the Send box ends the line", async ({
+  page,
+}) => {
+  const w = await watchPage(page);
+  const requests: string[] = [];
+  page.on("request", (r) => {
+    const p = new URL(r.url()).pathname;
+    if (r.method() === "POST" && /\/(input|resize)$/.test(p)) requests.push(`${p.split("/").pop()} ${r.postData()}`);
+  });
+  const { session_id, daemon_id } = await control<{ session_id: string; daemon_id: string }>("/pipe?name=pipe-input");
+  await signIn(page, `/sessions/${daemon_id}/${session_id}?view=terminal`);
+  const term = page.getByTestId("terminal");
+  await expect(page.getByText(/Enter sends it to the program's input/)).toBeVisible();
+  await term.click();
+  await page.keyboard.type("hello");
+  await expect(term).toContainText("hello"); // echoed locally: a pipe has no tty echo
+  expect(requests).toEqual([]); // nothing sent per key
+  await page.keyboard.press("Enter");
+  await expect(term).toContainText("got: hello");
+  expect(requests.filter((r) => r.startsWith("resize"))).toEqual([]);
+  const inputs = requests.filter((r) => r.startsWith("input"));
+  expect(inputs).toHaveLength(1);
+  expect(Buffer.from(JSON.parse(inputs[0]!.slice(6)).data_b64, "base64url").toString()).toBe("hello\n");
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await page.getByLabel("Send input").fill("again");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("tab", { name: /^Terminal/ }).click();
+  await expect(term).toContainText("got: again");
+  await w.assertClean();
+});
+
 test("answers a HITL gate's approval, with the policy reason shown as policy", async ({ page }) => {
   const order = `A-${Date.now()}`;
   await control(`/refund?order=${order}&amount=75`);
@@ -208,6 +303,7 @@ test("the terminal renders under the strict CSP and never forwards the emulator'
   // A real keystroke from the operator does go through.
   await term.click();
   await page.keyboard.type("y");
+  await page.keyboard.press("Enter");
   await expect(page.getByText(/exited|bye/).first()).toBeVisible({ timeout: 10_000 });
 });
 
@@ -223,12 +319,19 @@ test("pairs a daemon from a link: the fragment is stripped, fingerprints confirm
   const confirm = page.getByTestId("pair-confirm");
   await expect(confirm).toContainText(name);
   await expect(confirm).toContainText("unverified");
-  await confirm.getByText("was started with").click();
+  const pair = page.getByRole("button", { name: "Pair", exact: true });
+  // Nothing is ticked: Pair stays disabled.
+  await expect(pair).toBeDisabled();
+  await confirm.getByLabel(/The link came from this daemon's operator/).check();
+  await expect(pair).toBeEnabled();
+  await confirm.getByRole("button", { name: /Compare group by group/ }).click();
   const groups = page.getByTestId("fingerprint-groups").getByRole("checkbox");
   expect(await groups.count()).toBe(7);
-  const pair = page.getByRole("button", { name: "Pair", exact: true });
+  // Comparing group by group makes every group required.
   await expect(pair).toBeDisabled();
-  for (const box of await groups.all()) await box.check();
+  for (const box of (await groups.all()).slice(0, 6)) await box.check();
+  await expect(pair).toBeDisabled();
+  await groups.last().check();
   await expect(pair).toBeEnabled();
   await pair.click();
   await expect(page.getByTestId("pair-waiting")).toBeVisible();
@@ -242,15 +345,34 @@ test("pairs a daemon from a link: the fragment is stripped, fingerprints confirm
   await w.assertClean();
 });
 
+test("re-pairing a paired daemon asks before replacing and shows the lower role", async ({ page }) => {
+  const name = `re-${Date.now() % 100000}`;
+  const { fragment } = await control<{ fragment: string }>(`/reoffer?name=${name}`);
+  await signIn(page);
+  await page.goto(`/pair#${fragment}`);
+  const confirm = page.getByTestId("pair-confirm");
+  await expect(confirm.getByTestId("already-paired")).toContainText("Already paired as controller");
+  await confirm.getByLabel(/The link came from this daemon's operator/).check();
+  await confirm.getByRole("button", { name: "Replace pairing" }).click();
+  await expect(page.getByTestId("pair-result")).toContainText("Paired", { timeout: 15_000 });
+  await expect(page.getByTestId("role-change")).toContainText("The role changed from controller to viewer");
+  await expect(page.getByTestId("pair-result")).toContainText("viewer");
+});
+
 test("a used pair link explains itself", async ({ page }) => {
   const { fragment, link } = await control<{ fragment: string; link: string }>(`/offer?name=used-${Date.now() % 1000}`);
   await signIn(page);
   await page.goto(`/pair#${fragment}`);
+  await page.getByLabel(/The link came from this daemon's operator/).check();
   await page.getByRole("button", { name: "Pair", exact: true }).click();
   await expect(page.getByTestId("pair-result")).toBeVisible({ timeout: 15_000 });
   await page.goto(`/pair#${link.split("#")[1]}`);
-  await page.getByRole("button", { name: "Pair", exact: true }).click();
-  await expect(page.getByText(/used or expired|Pairing failed/)).toBeVisible({ timeout: 15_000 });
+  // Now paired: Console asks before replacing, then the daemon says the link is spent (an unverified claim).
+  await expect(page.getByTestId("already-paired")).toBeVisible();
+  await page.getByLabel(/The link came from this daemon's operator/).check();
+  await page.getByRole("button", { name: "Replace pairing" }).click();
+  await expect(page.getByText("This link is used or expired")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("pair-confirm").getByText("unverified", { exact: true }).last()).toBeVisible();
 });
 
 test("the evals route embeds the viewer over Console's authenticated files route", async ({ page }) => {
@@ -258,7 +380,7 @@ test("the evals route embeds the viewer over Console's authenticated files route
   await signIn(page, "/evals");
   await page.getByText("support-agent").click();
   const embed = page.getByTestId("evals-embed");
-  await expect(embed).toContainText("Eval runs");
+  await expect(embed).toContainText("runs, newest first");
   await embed.getByText("failed").first().click();
   await expect(page).toHaveURL(/\/evals\/src_[^/]+\/.+/);
   await w.assertClean();
@@ -330,6 +452,18 @@ test.describe("phone width", () => {
       await page.goto(path);
       await page.waitForTimeout(350);
       await noHorizontalOverflow(page);
+    }
+    // Tables stack on a phone: nothing scrolls sideways inside them either.
+    await control("/token?scopes=read");
+    for (const [path, id] of [
+      ["/settings/tokens", "tokens"],
+      ["/settings/users", "users"],
+    ] as const) {
+      await page.goto(path);
+      const table = page.getByTestId(id);
+      await expect(table).toBeVisible();
+      const fits = await table.evaluate((t) => t.scrollWidth <= (t.parentElement?.clientWidth ?? 0) + 1);
+      expect(fits, `${id} table fits at 390 px`).toBe(true);
     }
     await page.goto("/sessions");
     await page.getByText("fix the build").filter({ visible: true }).first().click();

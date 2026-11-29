@@ -93,16 +93,18 @@ describe("a failed re-pair never destroys a working pairing", () => {
     const before = tc.app.services.registry.get(id)!;
     // A relay forges a reject during the re-pair.
     daemon.faults.reject({ code: "daemon.pair_offer_invalid", message: "forged" });
-    await expect(tc.app.daemons.pair((await daemon.offer()).link)).rejects.toMatchObject({
-      code: "console.pair_failed",
+    await expect(tc.app.daemons.pair((await daemon.offer()).link, { replace: true })).rejects.toMatchObject({
+      code: "console.pair_link_used",
     });
     expect(tc.app.services.registry.get(id)).toEqual(before);
     expect(tc.app.services.hub.isOnline(id)).toBe(true);
     // An operator refusal (`--confirm` says no) is just as harmless.
     const offer = await daemon.offer();
-    const used = await tc.app.daemons.pair(offer.link);
+    const used = await tc.app.daemons.pair(offer.link, { replace: true });
     expect(used.daemon.daemon_id).toBe(id);
-    await expect(tc.app.daemons.pair(offer.link)).rejects.toMatchObject({ code: "console.pair_failed" });
+    await expect(tc.app.daemons.pair(offer.link, { replace: true })).rejects.toMatchObject({
+      code: "console.pair_link_used",
+    });
     expect(tc.app.services.registry.get(id)).toBeDefined();
     expect(tc.app.services.registry.pending()).toEqual([]);
     expect(tc.app.services.hub.isOnline(id)).toBe(true);
@@ -158,5 +160,19 @@ describe("user removal, session lifetime, live re-checks", () => {
     const closed = new Promise<number>((r) => ws.once("close", (code) => r(code)));
     tc.app.services.auth.revokeToken("watcher");
     expect(await closed).toBe(4001);
+  });
+});
+
+describe("sign-in links", () => {
+  it("last 10 minutes and work once", async () => {
+    await using tc = await createTestConsole();
+    const auth = tc.app.services.auth;
+    const first = await auth.mintSignIn();
+    tc.clock.advance(9 * 60_000 + 59_000);
+    await expect(auth.exchange(first)).resolves.toMatchObject({ user: { id: "local" } });
+    await expect(auth.exchange(first)).rejects.toMatchObject({ code: "console.unauthorized" });
+    const second = await auth.mintSignIn();
+    tc.clock.advance(10 * 60_000 + 1);
+    await expect(auth.exchange(second)).rejects.toMatchObject({ code: "console.unauthorized" });
   });
 });

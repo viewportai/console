@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { DaemonView, PairingPreview } from "@viewportai/console/client";
 import { useEffect, useRef, useState } from "react";
-import { ErrorState, Fingerprint, KV, KVList, Notice, PageHeader } from "../../components/kit";
+import { ErrorState, Fingerprint, KV, KVList, Notice, PageHeader, Pill } from "../../components/kit";
 import { Visible } from "../../components/text";
 import { describeError, useApp } from "../../lib/app";
 import { clearCaptured, onFragment, readCaptured } from "../../lib/fragment";
@@ -27,25 +27,46 @@ type Step =
   | { step: "failed"; preview: PairingPreview; error: unknown }
   | { step: "done"; result: PairResultData };
 
-/** What a failed pairing means, in the words DESIGN 4.4 and 4.7 give. */
-export function pairFailure(error: unknown): { title: string; body: string; retry: boolean } {
+/**
+ * What a failed pairing means. The server gives each failure its own code; its message is shown verbatim. A
+ * daemon's stated reason arrives unauthenticated, so it is flagged unverified.
+ */
+export function pairFailure(error: unknown): {
+  title: string;
+  body: string;
+  retry: boolean;
+  unverified: boolean;
+  /** The daemon is already paired: pairing again needs an explicit replace. */
+  alreadyPaired?: { role: string };
+} {
   const e = describeError(error);
-  const claimed = JSON.stringify((error as { details?: unknown })?.details ?? "");
-  if (e.message.includes("pair_not_confirmed") || claimed.includes("pair_not_confirmed"))
-    return {
-      title: "Not confirmed on the daemon",
-      body: "The daemon's operator refused or did not confirm in time (an unverified reason). The link is still unused until it expires: try again with the same link.",
-      retry: true,
-    };
-  if (e.message.includes("pair_offer_invalid") || claimed.includes("pair_offer_invalid"))
-    return {
-      title: "This link is used or expired",
-      body: "If you did not use it, run `viewport-daemon peers ls` on the daemon and revoke anything you don't recognize.",
-      retry: false,
-    };
-  if (e.code === "console.pair_target_forbidden")
-    return { title: "Console will not dial that address", body: e.message, retry: false };
-  return { title: "Pairing failed", body: e.message, retry: true };
+  const details = ((error as { details?: Record<string, unknown> })?.details ?? {}) as Record<string, unknown>;
+  const unverified = details.unverified === true;
+  const base = { body: e.message, unverified };
+  switch (e.code) {
+    case "console.pair_link_used":
+      return { ...base, title: "This link is used or expired", retry: false };
+    case "console.pair_not_confirmed":
+      return { ...base, title: "Not confirmed on the daemon", retry: true };
+    case "console.pair_refused":
+      return { ...base, title: "The daemon refused", retry: false };
+    case "console.pair_unreachable":
+      return { ...base, title: "The daemon is unreachable", retry: true };
+    case "console.pair_failed":
+      return { ...base, title: "The pairing handshake failed", retry: true };
+    case "console.pair_target_forbidden":
+      return { ...base, title: "Console will not dial that address", retry: false };
+    case "console.conflict":
+      if (details.reason === "already_paired")
+        return {
+          ...base,
+          title: "Already paired",
+          retry: true,
+          alreadyPaired: { role: typeof details.role === "string" ? details.role : "unknown" },
+        };
+      break;
+  }
+  return { ...base, title: "Pairing failed", retry: true };
 }
 
 /**
@@ -62,6 +83,7 @@ export function PairPage() {
   const [pasted, setPasted] = useState("");
   const [compare, setCompare] = useState(false);
   const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [trusted, setTrusted] = useState(false);
   const started = useRef(false);
 
   const preview = async (raw: string) => {
@@ -95,11 +117,11 @@ export function PairPage() {
     [perms.admin],
   );
 
-  const pair = async (p: PairingPreview) => {
+  const pair = async (p: PairingPreview, replace: boolean) => {
     if (!link) return;
     setState({ step: "pairing", preview: p, since: Date.now() });
     try {
-      const result = await client.daemons.pair(link);
+      const result = await client.daemons.pair(link, { replace });
       clearCaptured("/pair");
       setLink(null);
       await queries.invalidateQueries({ queryKey: qk.daemons });
@@ -125,7 +147,14 @@ export function PairPage() {
     state.step === "confirm" || state.step === "pairing" || state.step === "failed"
       ? state.preview.daemon_fingerprint
       : [];
-  const allChecked = !compare || groups.every((_, i) => checked.has(i));
+  // An existing pairing is replaced only after the admin is asked (the preview knew, or the server said so).
+  const existingRole =
+    state.step === "confirm" || state.step === "pairing" || state.step === "failed"
+      ? ((state.preview as PairingPreview & { already_paired?: { role: string } }).already_paired?.role ??
+        (state.step === "failed" ? pairFailure(state.error).alreadyPaired?.role : undefined))
+      : undefined;
+  // Pair needs the admin's confirmation, and every group ticked when comparing group by group.
+  const allChecked = trusted && (!compare || groups.every((_, i) => checked.has(i)));
 
   return (
     <div>
@@ -230,23 +259,40 @@ export function PairPage() {
                 <input
                   type="checkbox"
                   className="mt-0.5 accent-ink"
-                  checked={compare}
-                  onChange={(e) => {
-                    setCompare(e.target.checked);
-                    setChecked(new Set());
-                  }}
+                  checked={trusted}
+                  onChange={(e) => setTrusted(e.target.checked)}
                 />
                 <span>
-                  The daemon was started with <span className="font-mono">--confirm</span> and printed its fingerprint.
-                  Compare every group with what it prints, and check each one.
+                  The link came from this daemon's operator, and the fingerprint above matches what the daemon shows.
                 </span>
               </label>
+              <button
+                type="button"
+                aria-pressed={compare}
+                className="text-sm font-medium text-ink underline underline-offset-4"
+                onClick={() => {
+                  setCompare((c) => !c);
+                  setChecked(new Set());
+                }}
+              >
+                {compare ? "Stop comparing group by group" : "Compare group by group (daemon started with --confirm)"}
+              </button>
               <p className="text-xs leading-relaxed text-muted">
                 Compare all 26 characters. A prefix match proves nothing: whoever substituted a link can grind a key
                 that matches the first few. Do not pair if anything differs.
               </p>
+              {existingRole && (
+                <Notice tone="warn" title={`Already paired as ${existingRole}`}>
+                  <span data-testid="already-paired">
+                    Already paired as {existingRole}. The link's role is only known after pairing and may be lower.
+                    Replace the pairing?
+                  </span>
+                </Notice>
+              )}
               {state.step === "pairing" && <WaitingForOperator since={state.since} />}
-              {state.step === "failed" && <PairFailure error={state.error} />}
+              {state.step === "failed" && !pairFailure(state.error).alreadyPaired && (
+                <PairFailure error={state.error} />
+              )}
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <Button
                   variant="ghost"
@@ -259,11 +305,11 @@ export function PairPage() {
                   Cancel
                 </Button>
                 <Button
-                  onClick={() => void pair(state.preview)}
+                  onClick={() => void pair(state.preview, Boolean(existingRole))}
                   loading={state.step === "pairing"}
                   disabled={!allChecked || (state.step === "failed" && !pairFailure(state.error).retry)}
                 >
-                  {state.step === "failed" ? "Try again" : "Pair"}
+                  {existingRole ? "Replace pairing" : state.step === "failed" ? "Try again" : "Pair"}
                 </Button>
               </div>
             </div>
@@ -363,6 +409,11 @@ function PairFailure({ error }: { error: unknown }) {
   return (
     <Notice tone="danger" title={f.title}>
       <Visible text={f.body} />
+      {f.unverified && (
+        <span className="ml-1.5 align-middle">
+          <Pill tone="warn">unverified</Pill>
+        </span>
+      )}
     </Notice>
   );
 }
@@ -371,6 +422,15 @@ function PairFailure({ error }: { error: unknown }) {
 export function PairResult({ result }: { result: PairResultData }) {
   return (
     <div className="space-y-4">
+      {result.warnings
+        .filter((w) => /role changed/i.test(w))
+        .map((w) => (
+          <div key={w} data-testid="role-change">
+            <Notice tone="danger" title="The role went down">
+              <Visible text={w} />
+            </Notice>
+          </div>
+        ))}
       <p className="flex items-center gap-2 font-medium text-success-ink">
         <RiCheckboxCircleLine size={18} /> Paired <Visible text={result.daemon.name ?? result.daemon.daemon_id} />
       </p>
@@ -383,11 +443,13 @@ export function PairResult({ result }: { result: PairResultData }) {
         </KV>
         <KV label="Console's role">{result.daemon.role}</KV>
       </KVList>
-      {result.warnings.map((w) => (
-        <Notice key={w} tone="warn">
-          <Visible text={w} />
-        </Notice>
-      ))}
+      {result.warnings
+        .filter((w) => !/role changed/i.test(w))
+        .map((w) => (
+          <Notice key={w} tone="warn">
+            <Visible text={w} />
+          </Notice>
+        ))}
     </div>
   );
 }

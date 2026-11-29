@@ -25,7 +25,7 @@ jobs:
         # Pins: the same commits as the README's Install table. Move them together (README: "To move a pin").
         with:
           repository: viewportai/core
-          ref: 821f9ab2aaed34f1a0b698b2983a80f4f3e5771c
+          ref: f8e4f07cec9e3c9b4dc10dd7a697b27bb4a937e5
           path: core
           ssh-key: "${{ secrets.CORE_DEPLOY_KEY }}"
       - uses: actions/checkout@v4
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: viewportai/evals
-          ref: c665a9772e4455b9e6aaba4c36d9bd297f38ba11
+          ref: 03e22920737edcc12ac35af738137d7a65b6dc14
           path: evals
           ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}"
       # pnpm first, so setup-node can restore the shared pnpm store (same pattern as viewportai/context).
@@ -92,6 +92,9 @@ jobs:
       - run: pnpm --dir packages/web exec playwright install --with-deps chromium
         working-directory: console
       - run: make check
+        working-directory: console
+      # A real start: serve with a temporary --home, /health, sign in, index.html and a hashed asset answer 200.
+      - run: make smoke
         working-directory: console
       # On failure, the e2e fixture's own log (its errors and why it stopped) and Playwright's traces.
       - uses: actions/upload-artifact@v4

@@ -4,8 +4,9 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useTenant } from "../../app/tenant";
 import { ErrorState, Notice, PageHeader } from "../../components/kit";
 import { Visible } from "../../components/text";
-import { canControlDaemon, useApp } from "../../lib/app";
+import { canControlDaemon, describeError, useApp } from "../../lib/app";
 import { daemonsQuery } from "../../lib/queries";
+import { commandArgv, hasShellSyntax, quoteWord } from "../../lib/shellwords";
 import { visibleText } from "../../lib/visible";
 import { Button } from "../../ui/button";
 
@@ -36,25 +37,34 @@ export function NewSessionPage() {
   const [model, setModel] = useState("");
   const [tenant, setTenant] = useState(tenantFilter ?? "");
   const [terminal, setTerminal] = useState(false);
+  const [viaShell, setViaShell] = useState(false);
   const [key, setKey] = useState(newKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // A refusal about the working directory (the daemon's sandbox, a missing path) shows under that field.
+  const refusal = error ? describeError(error) : undefined;
+  const cwdRefusal =
+    refusal &&
+    (/\bcwd\b|working dir|director|system location|sandbox|isolation/i.test(refusal.message) ? refusal : undefined);
   const isCommand = runnerInfo?.name === "command";
+  const argv = useMemo(() => commandArgv(command, viaShell), [command, viaShell]);
+  const unavailable = (daemon?.runners ?? []).filter((r) => !r.available);
 
   // A different intent gets a new key; the same intent, submitted twice, keeps it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key follows the form's content
   useEffect(
     () => setKey(newKey()),
-    [daemon?.daemon_id, runnerInfo?.name, cwd, prompt, command, name, model, tenant, terminal],
+    [daemon?.daemon_id, runnerInfo?.name, cwd, prompt, command, viaShell, name, model, tenant, terminal],
   );
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!daemon || !runnerInfo || busy) return;
+    if (isCommand && !argv.ok) return;
     setBusy(true);
     setError(null);
     try {
-      const [cmd, ...args] = command.trim().split(/\s+/).filter(Boolean);
+      const [cmd, ...args] = argv.ok ? argv.words : [];
       const session = await client.sessions.start(daemon.daemon_id, {
         runner: runnerInfo.name,
         cwd: cwd.trim(),
@@ -65,9 +75,10 @@ export function NewSessionPage() {
             ? { prompt }
             : {}),
         ...(name.trim() ? { name: name.trim() } : {}),
-        ...(model.trim() ? { model: model.trim() } : {}),
+        ...(model.trim() && !isCommand ? { model: model.trim() } : {}),
         ...(tenant.trim() ? { tenant: tenant.trim() } : {}),
-        ...(terminal && runnerInfo.capabilities.terminal ? { terminal: true } : {}),
+        // Always explicit: an absent `terminal` lets the daemon pick a pty.
+        terminal: Boolean(terminal && runnerInfo.capabilities.terminal),
       });
       await navigate({
         to: "/sessions/$daemonId/$sessionId",
@@ -145,7 +156,7 @@ export function NewSessionPage() {
               {(daemon?.runners ?? []).map((r) => (
                 <option key={r.name} value={r.name} disabled={!r.available}>
                   {visibleText(r.name)}
-                  {r.available ? "" : ` (unavailable${r.reason ? `: ${visibleText(r.reason)}` : ""})`}
+                  {r.available ? "" : ` (unavailable${r.reason ? `: ${shortReason(visibleText(r.reason))}` : ""})`}
                 </option>
               ))}
             </select>
@@ -162,7 +173,15 @@ export function NewSessionPage() {
             placeholder="~/src/api"
             value={cwd}
             onChange={(e) => setCwd(e.target.value)}
+            aria-invalid={cwdRefusal ? true : undefined}
+            aria-describedby={cwdRefusal ? "cwd-refusal" : undefined}
           />
+          {cwdRefusal && (
+            <p id="cwd-refusal" role="alert" className="mt-1.5 text-xs text-danger-ink" data-testid="cwd-refusal">
+              <Visible text={cwdRefusal.message} newlines />{" "}
+              <span className="font-mono opacity-80">{cwdRefusal.code}</span>
+            </p>
+          )}
         </div>
         {isCommand ? (
           <div>
@@ -176,7 +195,32 @@ export function NewSessionPage() {
               placeholder="npm test"
               value={command}
               onChange={(e) => setCommand(e.target.value)}
+              aria-describedby="argv"
             />
+            <label className="mt-2 flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="accent-ink"
+                checked={viaShell}
+                onChange={(e) => setViaShell(e.target.checked)}
+              />
+              Run through a shell (<span className="font-mono text-[12.5px]">sh -c</span>), for{" "}
+              <span className="font-mono text-[12.5px]">&amp;&amp;</span>, pipes and redirects
+            </label>
+            <div id="argv" className="mt-2 text-xs" data-testid="argv-preview">
+              {command.trim() === "" ? null : argv.ok ? (
+                <p className="text-muted">
+                  Runs <span className="font-mono text-ink">{argv.words.map(quoteWord).join(" ")}</span>
+                  {!viaShell && hasShellSyntax(command) && (
+                    <span className="mt-1 block text-warning-ink">
+                      Shell operators like &amp;&amp; and | stay plain words unless it runs through a shell.
+                    </span>
+                  )}
+                </p>
+              ) : (
+                <p className="text-danger-ink">{argv.error}</p>
+              )}
+            </div>
           </div>
         ) : (
           <div>
@@ -199,12 +243,14 @@ export function NewSessionPage() {
             </label>
             <input id="name" className="field" value={name} onChange={(e) => setName(e.target.value)} />
           </div>
-          <div>
-            <label htmlFor="model" className="label">
-              Model (optional)
-            </label>
-            <input id="model" className="field font-mono" value={model} onChange={(e) => setModel(e.target.value)} />
-          </div>
+          {!isCommand && (
+            <div>
+              <label htmlFor="model" className="label">
+                Model (optional)
+              </label>
+              <input id="model" className="field font-mono" value={model} onChange={(e) => setModel(e.target.value)} />
+            </div>
+          )}
           <div>
             <label htmlFor="tenant" className="label">
               Tenant (optional)
@@ -223,14 +269,35 @@ export function NewSessionPage() {
             Run in a terminal (pty)
           </label>
         )}
-        {runnerInfo && !runnerInfo.available && runnerInfo.reason && (
-          <Notice tone="warn">
-            <Visible text={runnerInfo.reason} />
-          </Notice>
+        {unavailable.length > 0 && (
+          <details className="text-xs text-muted" data-testid="unavailable-runners">
+            <summary className="cursor-pointer">
+              {unavailable.length === 1 ? "1 runner is" : `${unavailable.length} runners are`} unavailable on this
+              daemon
+            </summary>
+            <ul className="mt-2 space-y-1.5">
+              {unavailable.map((r) => (
+                <li key={r.name}>
+                  <span className="font-mono text-ink">
+                    <Visible text={r.name} />
+                  </span>
+                  {r.reason && (
+                    <>
+                      : <Visible text={r.reason} />
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
-        {error ? <ErrorState error={error} /> : null}
+        {error && !cwdRefusal ? <ErrorState error={error} /> : null}
         <div className="flex items-center gap-2 pt-2">
-          <Button type="submit" loading={busy} disabled={!daemon || !runnerInfo?.available || !cwd.trim()}>
+          <Button
+            type="submit"
+            loading={busy}
+            disabled={!daemon || !runnerInfo?.available || !cwd.trim() || (isCommand && !argv.ok)}
+          >
             Start session
           </Button>
           <Button asChild variant="ghost">
@@ -243,4 +310,10 @@ export function NewSessionPage() {
       </form>
     </div>
   );
+}
+
+/** The first sentence of a runner's unavailability reason, short enough for a dropdown option. */
+export function shortReason(reason: string, max = 60): string {
+  const first = reason.split(/(?<=[.!?])\s/)[0] ?? reason;
+  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}…` : first;
 }

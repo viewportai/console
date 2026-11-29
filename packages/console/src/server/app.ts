@@ -20,7 +20,7 @@ import {
 } from "../auth/principal.js";
 import { isoNow } from "../clock.js";
 import type { ConsoleServices } from "../console.js";
-import { ConsoleError, isConsoleError, toConsoleError } from "../errors.js";
+import { ConsoleError, isConsoleError, isDaemonRefusal, toConsoleError } from "../errors.js";
 import type { InboxStatus } from "../inbox/item.js";
 import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
@@ -37,6 +37,7 @@ const MAX_BODY_BYTES = 1_000_000;
 /** Daemon pages one trajectory request may pull: 20 pages of up to 5,000 events. */
 const MAX_TRAJECTORY_PAGES = 20;
 const MAX_LOGINS_PER_MINUTE = 10;
+const MAX_SESSION_PROBES_PER_MINUTE = 120;
 /** Daemon reads one principal may run at once (events, trajectory). */
 const MAX_READS_PER_PRINCIPAL = 4;
 const REQUEST_ID_TTL_MS = 10 * 60_000;
@@ -136,8 +137,50 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     return c.json({ session, user: { id: user.id, role: user.role } }, 201);
   });
 
+  /** What `/me` returns for a principal. */
+  const meBody = (p: Principal) => ({
+    id: p.id,
+    kind: p.kind,
+    by: p.by,
+    role: roleOf(p),
+    scopes: [...p.scopes],
+    tenants: p.tenants,
+    auth_mode: s.auth.mode,
+    console: { peer_id: s.identity.peerId, fingerprint: groupFingerprint(s.identity.peerId) },
+  });
+
+  /**
+   * `GET /api/v1/session`: whether this request is signed in, without a 401 (a signed-out page probing would log a
+   * failed request in the browser). Credentials resolve exactly as for `/me`; anything that does not resolve,
+   * including a bad bearer or a proxy header without proof, is `signed_in: false`. Host and Origin are checked as
+   * everywhere, and probes are limited per peer address.
+   */
+  const sessionProbes = new Map<string, number[]>();
+  app.get("/api/v1/session", async (c) => {
+    checkOrigin(c.req.raw.headers, s.origins);
+    const peer = remoteAddressOf(c.env) ?? "unknown";
+    const now = s.clock.now();
+    const recent = (sessionProbes.get(peer) ?? []).filter((t) => t > now - 60_000);
+    if (recent.length >= MAX_SESSION_PROBES_PER_MINUTE)
+      throw new ConsoleError("console.rate_limited", "Too many session checks. Wait a minute.");
+    sessionProbes.set(peer, [...recent, now]);
+    if (sessionProbes.size > 1000)
+      for (const [k, v] of sessionProbes) if (v.every((t) => t <= now - 60_000)) sessionProbes.delete(k);
+    const principal = await s.auth
+      .authenticate({ headers: c.req.raw.headers, remoteAddress: remoteAddressOf(c.env) })
+      .catch(() => undefined);
+    return c.json(
+      principal
+        ? { signed_in: true, auth_mode: s.auth.mode, me: meBody(principal) }
+        : { signed_in: false, auth_mode: s.auth.mode },
+      200,
+      { "cache-control": "no-store" },
+    );
+  });
+
   // ---- everything else under /api needs a principal -------------------------------------------------------
   app.use("/api/v1/*", async (c, next) => {
+    if (c.req.path === "/api/v1/session") return next();
     checkOrigin(c.req.raw.headers, s.origins);
     const principal = await s.auth.authenticate({
       headers: c.req.raw.headers,
@@ -167,19 +210,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
   const audit = (opId: string, principal: Principal, fields: Record<string, unknown>) =>
     s.chain.append(opId, { kind: "operator_action", by: principal.by, ...fields });
 
-  app.get("/api/v1/me", (c) => {
-    const p = who(c);
-    return c.json({
-      id: p.id,
-      kind: p.kind,
-      by: p.by,
-      role: roleOf(p),
-      scopes: [...p.scopes],
-      tenants: p.tenants,
-      auth_mode: s.auth.mode,
-      console: { peer_id: s.identity.peerId, fingerprint: groupFingerprint(s.identity.peerId) },
-    });
-  });
+  app.get("/api/v1/me", (c) => c.json(meBody(who(c))));
 
   app.post("/api/v1/logout", async (c) => {
     const p = who(c);
@@ -213,12 +244,12 @@ export function createApp(s: ConsoleServices): Hono<Env> {
 
   app.post("/api/v1/daemons", async (c) => {
     const p = admin(c);
-    const input = await body<{ link?: string; local?: boolean }>(c);
+    const input = await body<{ link?: string; local?: boolean; replace?: boolean }>(c);
     const result =
       input.local === true
         ? await s.pairing.pairLocal()
         : typeof input.link === "string"
-          ? await s.pairing.pair(input.link)
+          ? await s.pairing.pair(input.link, { replace: input.replace === true })
           : undefined;
     if (!result) throw new ConsoleError("console.invalid_request", "Send { link } or { local: true }.");
     await audit(s.ids.next("op"), p, { action: "pair", daemon_id: result.daemon.daemon_id });
@@ -404,7 +435,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       // pre-send offline check. Anything else after sending (a lost channel, an internal error) is unknown
       const nothingHappened =
         isConsoleError(error, "console.invalid_request") ||
-        isConsoleError(error, "console.daemon_error") ||
+        isDaemonRefusal(error) ||
         (isConsoleError(error, "console.daemon_offline") && error.details?.transport === undefined);
       if (nothingHappened) s.db.run("DELETE FROM request_ids WHERE principal = ? AND request_id = ?", p.by, requestId);
       else record({ state: "unknown" });

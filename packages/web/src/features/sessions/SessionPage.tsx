@@ -44,6 +44,11 @@ export default function SessionPage() {
   const session = detail.data?.session;
   const runner = daemon?.runners.find((r) => r.name === session?.runner);
   const hasOutput = stream.outputs.length > 0;
+  // A pty session writes `pty` output; a command started without a terminal writes stdout and stderr.
+  const ptySession = stream.outputs.some((r) => r.event.stream === "pty");
+  const inputSession =
+    runner?.capabilities.structured_events === false ||
+    (!runner && hasOutput && !stream.records.some((r) => r.event.type === "message"));
   const hasStructured = rows.some((r) => r.kind === "message" || r.kind === "tool" || r.kind === "approval");
   // The runner's capabilities pick the default view (DESIGN 5.3); a session that wrote only output opens on Terminal.
   const defaultView: SessionViewName =
@@ -160,12 +165,14 @@ export default function SessionPage() {
               session={session}
               daemonId={daemonId}
               control={control}
+              lineEnding={inputSession ? (ptySession ? "\r" : "\n") : undefined}
             />
           ) : view === "terminal" ? (
             <Suspense fallback={<div className="p-6 text-sm text-muted">Loading terminal</div>}>
               <Terminal
                 outputs={stream.outputs}
                 outputRewinds={stream.outputRewinds}
+                pty={ptySession}
                 version={stream.version}
                 daemonId={daemonId}
                 sessionId={sessionId}
@@ -178,6 +185,8 @@ export default function SessionPage() {
               sessionId={sessionId}
               version={stream.version}
               live={isLiveSession(session.status)}
+              startedAt={session.created_at}
+              onView={(v) => void navigate({ search: (p) => ({ ...p, view: v }), replace: true })}
             />
           ) : (
             <EventsView records={records} />

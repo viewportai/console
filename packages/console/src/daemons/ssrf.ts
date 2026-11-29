@@ -82,7 +82,7 @@ export async function assertDialable(url: string, lookup: Lookup = defaultLookup
     try {
       addresses = await lookup(host);
     } catch {
-      throw new ConsoleError("console.pair_failed", "The daemon is unreachable.", {
+      throw new ConsoleError("console.pair_unreachable", "The daemon is unreachable (its name did not resolve).", {
         details: { reason: "unreachable" },
       });
     }

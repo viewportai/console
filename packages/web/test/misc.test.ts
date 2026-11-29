@@ -71,15 +71,37 @@ describe("pairing copy and fingerprints (DESIGN 4.4, 4.7)", () => {
     ]);
     expect(groupFingerprint("plain")).toEqual(["plain"]);
   });
-  it("explains a used link, an unconfirmed pairing and a forbidden target", () => {
-    expect(pairFailure(new ConsoleApiError(409, "console.pair_failed", "daemon.pair_offer_invalid")).title).toBe(
-      "This link is used or expired",
+  it("explains each pairing failure by its code, verbatim, with unverified claims flagged", () => {
+    const used = pairFailure(
+      new ConsoleApiError(410, "console.pair_link_used", "This pairing link was already used (unverified).", {
+        reject: { code: "daemon.pair_offer_invalid" },
+        unverified: true,
+      }),
     );
-    const unconfirmed = pairFailure(
-      new ConsoleApiError(409, "console.pair_failed", "x", { reject: "daemon.pair_not_confirmed" }),
+    expect(used).toMatchObject({ title: "This link is used or expired", retry: false, unverified: true });
+    expect(used.body).toBe("This pairing link was already used (unverified).");
+    expect(
+      pairFailure(new ConsoleApiError(409, "console.pair_not_confirmed", "x", { unverified: true })),
+    ).toMatchObject({
+      retry: true,
+      unverified: true,
+    });
+    expect(pairFailure(new ConsoleApiError(403, "console.pair_refused", "x", { unverified: true })).retry).toBe(false);
+    expect(
+      pairFailure(new ConsoleApiError(504, "console.pair_unreachable", "The daemon is unreachable.")),
+    ).toMatchObject({
+      retry: true,
+      unverified: false,
+      body: "The daemon is unreachable.",
+    });
+    expect(pairFailure(new ConsoleApiError(502, "console.pair_failed", "x")).title).toBe(
+      "The pairing handshake failed",
     );
-    expect(unconfirmed.retry).toBe(true);
     expect(pairFailure(new ConsoleApiError(400, "console.pair_target_forbidden", "no metadata")).retry).toBe(false);
+    expect(
+      pairFailure(new ConsoleApiError(409, "console.conflict", "x", { reason: "already_paired", role: "controller" }))
+        .alreadyPaired,
+    ).toEqual({ role: "controller" });
     expect(pairFailure(new Error("boom")).title).toBe("Pairing failed");
   });
   it("warns plainly about daemons without child isolation, and only then", () => {

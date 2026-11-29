@@ -85,7 +85,8 @@ export function truncationFor(truncations: readonly Truncation[], field: string)
   return truncations.find((t) => t.path === field || t.path.startsWith(`${field}.`) || t.path === "event");
 }
 
-const NOTABLE_STATUS = new Set(["waiting_input", "failed", "stopped", "exited"]);
+// `exited` is left to the exit event, which carries the code: one end row, not two.
+const NOTABLE_STATUS = new Set(["waiting_input", "failed", "stopped"]);
 
 export function foldConversation(records: readonly EventRecordLike[]): ConversationRow[] {
   const rows: ConversationRow[] = [];
@@ -299,4 +300,23 @@ export function toBase64Url(text: string): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/**
+ * Output from a pipe (stdout, stderr) uses bare LF; a terminal needs CR LF or lines step right like a staircase.
+ * Pty output is written raw.
+ */
+export function forTerminal(stream: unknown, data: string | Uint8Array): string | Uint8Array {
+  if (stream === "pty") return data;
+  if (typeof data === "string") return data.replace(/\r?\n/g, "\r\n");
+  let extra = 0;
+  for (let i = 0; i < data.length; i++) if (data[i] === 0x0a && data[i - 1] !== 0x0d) extra++;
+  if (extra === 0) return data;
+  const out = new Uint8Array(data.length + extra);
+  let j = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i] === 0x0a && data[i - 1] !== 0x0d) out[j++] = 0x0d;
+    out[j++] = data[i]!;
+  }
+  return out;
 }

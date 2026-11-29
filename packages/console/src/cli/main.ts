@@ -32,7 +32,7 @@ const USAGE = `viewport-console [command] [options]
   (no command) | serve     run Console in the foreground (opens the browser, pairs the local daemon, adds default sources)
   up | down | logs         run Console as a background service
   open                     print a new single-use sign-in link (and open it, when run in a terminal)
-  pair [<link>]            pair a daemon from a link; no argument: the daemon on this machine
+  pair [<link>] [--replace] pair a daemon from a link (--replace: re-pair one already paired); no argument: this machine's
   daemons [rm <id>]        list or remove paired daemons
   sources [add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>]
            [--webhook] | rm <id>]
@@ -58,6 +58,7 @@ interface Flags {
   pair: boolean;
   sources: boolean;
   link: boolean;
+  replace: boolean;
   json: boolean;
   name?: string;
   "reply-url"?: string;
@@ -78,6 +79,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       "no-pair": { type: "boolean", default: false },
       "no-sources": { type: "boolean", default: false },
       "no-link": { type: "boolean", default: false },
+      replace: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       name: { type: "string" },
       "reply-url": { type: "string" },
@@ -98,6 +100,7 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       pair: !values["no-pair"],
       sources: !values["no-sources"],
       link: !values["no-link"],
+      replace: values.replace ?? false,
       json: values.json ?? false,
       ...(values.name ? { name: values.name } : {}),
       ...(values["reply-url"] ? { "reply-url": values["reply-url"] } : {}),
@@ -196,14 +199,22 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
       switch (verb) {
         case "open": {
           const url = await client.signInLink();
-          io.out(url);
           // The link is single use: open the browser only for a person at a terminal, never for a script that
-          // captures the printed link.
-          if (flags.open && io.interactive) io.open?.(url);
+          // captures the printed link. Once the browser signs in with it, the printed copy is used up, so say so.
+          if (flags.open && io.interactive && io.open) {
+            io.open(url);
+            io.out("Opened a single-use sign-in link in your browser. For a link to paste elsewhere: open --no-open");
+          } else io.out(url);
           return 0;
         }
         case "pair": {
-          const result = rest[0] ? await client.daemons.pair(rest[0]) : await client.daemons.pairLocal();
+          const result = rest[0]
+            ? flags.replace
+              ? await client.request<Awaited<ReturnType<typeof client.daemons.pair>>>("POST", "/api/v1/daemons", {
+                  body: { link: rest[0], replace: true },
+                })
+              : await client.daemons.pair(rest[0])
+            : await client.daemons.pairLocal();
           print(result, () => {
             io.out(
               `Paired ${result.daemon.name ?? "daemon"}  ${result.daemon_fingerprint.join(" ")}  ${result.daemon.role}`,
@@ -417,8 +428,11 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
     if (app.services.auth.mode === "local" && !flags.link) io.out("Sign in: run `viewport-console open`.");
     else if (app.services.auth.mode === "local") {
       const link = await app.signInLink();
-      if (flags.open && io.open) io.open(link);
-      io.out(`Sign in: ${link}`);
+      // As with `open`: a link the browser already used is no use to print, so print it only when not opening.
+      if (flags.open && io.open && io.interactive) {
+        io.open(link);
+        io.out("Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.");
+      } else io.out(`Sign in: ${link}`);
     }
     await (io.untilSignal?.() ?? new Promise<void>(() => {}));
     return 0;

@@ -46,12 +46,15 @@ describe("clientNetwork over the real daemon", () => {
       expect(paired.daemon.relay_url).toBe(relay.url);
       expect(await app.services.registry.relayToken(id)).toBeUndefined();
       expect(app.services.hub.state(id)).toMatchObject({ status: "online", path: "relay" });
-      await expect(app.daemons.pair(offer.link)).rejects.toMatchObject({ code: "console.pair_failed" });
+      await expect(app.daemons.pair(offer.link, { replace: true })).rejects.toMatchObject({
+        code: "console.pair_link_used",
+      });
       const error = await app.services.hub
         .request(id, { type: "session.events", session_id: "ses_0000000000000000000000ZZZZ", after_seq: 0 })
         .catch((e) => e);
       expect(error).toMatchObject({
-        code: "console.daemon_error",
+        code: "daemon.session_not_found",
+        status: 404,
         details: { daemon: { code: "daemon.session_not_found" } },
       });
       relay.dropDaemon(id);

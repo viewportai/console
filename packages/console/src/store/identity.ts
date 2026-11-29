@@ -160,17 +160,13 @@ export async function forgetKeychain(
  * The OS keychain through the optional `@napi-rs/keyring` (macOS Keychain, Secret Service on Linux). Resolves
  * `undefined` when the module or a keychain is not available, so callers fall back to the file vault.
  */
-export async function keychainVault(home: string): Promise<IdentityVault | undefined> {
-  let entry: KeyringEntry;
-  try {
-    const keyring = (await import("@napi-rs/keyring")) as unknown as {
-      AsyncEntry: new (service: string, account: string) => KeyringEntry;
-    };
-    entry = new keyring.AsyncEntry("viewport-console", path.resolve(home));
-    await entry.getPassword();
-  } catch {
-    return undefined;
-  }
+export async function keychainVault(
+  home: string,
+  open: (service: string, account: string) => Promise<KeyringEntry | undefined> = keychainEntry,
+): Promise<IdentityVault | undefined> {
+  const found = await open("viewport-console", path.resolve(home));
+  if (!found) return undefined;
+  const entry = found;
   return {
     kind: "keychain",
     async load() {

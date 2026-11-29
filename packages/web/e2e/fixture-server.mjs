@@ -188,7 +188,10 @@ const writer = {
 const laptop = await pairDaemon("laptop", [runners.write(), writer], { isolation: "home" });
 // A daemon with the real command runner (no fake shadows it): its sessions are real child processes with real
 // terminal output, the way an operator's `viewport-daemon` runs them.
-const workstation = await pairDaemon("workstation", []);
+// Like a daemon an operator starts, it passes PATH to its children (`sh -c` from "Run through a shell" needs it).
+const workstation = await pairDaemon("workstation", [], {
+  supervisor: { baseEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+});
 // A real project directory for the sessions' cwd: the daemon's child sandbox refuses system locations. It lives in
 // this run's temp dir and goes away with it.
 const projectDir = path.join(tmp, "api");
@@ -371,6 +374,7 @@ const control = createServer(async (req, res) => {
       return send(200, {
         daemons: { build_box: buildBox.daemon_id, laptop: laptop.daemon_id, workstation: workstation.daemon_id },
         gate: added.source.id,
+        project_dir: projectDir,
         evals_dir: path.join(tmp, "evals"),
       });
     if (url.pathname === "/xss") {
@@ -388,6 +392,12 @@ const control = createServer(async (req, res) => {
       pending.set(link, fresh);
       return send(200, { link, fragment: link.split("#")[1] });
     }
+    if (url.pathname === "/reoffer") {
+      // A daemon already paired as controller that offers a viewer link: pairing it again replaces, with a lower role.
+      const paired = await pairDaemon(url.searchParams.get("name") ?? "re-pair", [runners.write()]);
+      const { link } = await paired.daemon.offer({ role: "viewer" });
+      return send(200, { link, fragment: link.split("#")[1] });
+    }
     if (url.pathname === "/agent") {
       // A fresh approval on the laptop daemon, with a unique path the test can find.
       const file = url.searchParams.get("file") ?? `src/e2e-${Date.now()}.ts`;
@@ -397,6 +407,19 @@ const control = createServer(async (req, res) => {
         tenant: url.searchParams.get("tenant") ?? "acme",
       });
       return send(200, { session_id: s.id ?? s.info?.id, file });
+    }
+    if (url.pathname === "/pipe") {
+      // A real program reading lines on stdin with no terminal: what a pipe session looks like.
+      const script =
+        "process.stdin.setEncoding('utf8'); process.stdin.on('data', (d) => process.stdout.write('got: ' + d));";
+      const s = await startForTest(workstation, "command", {
+        name: url.searchParams.get("name") ?? "pipe",
+        command: process.execPath,
+        args: ["-e", script],
+        terminal: false,
+        tenant: "acme",
+      });
+      return send(200, { session_id: s.id ?? s.info?.id, daemon_id: workstation.daemon_id });
     }
     if (url.pathname === "/chat") {
       // A session that waits for the operator's message, then answers and exits.

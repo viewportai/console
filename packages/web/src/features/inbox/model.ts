@@ -161,3 +161,15 @@ export function restrictionNote(item: Pick<InboxItem, "answers">): string | unde
     ? "The gate's rule lets this approver deny only; approving needs another approver."
     : "The gate's rule lets this approver approve only; denying is left to another approver.";
 }
+
+/**
+ * Who decided, as a person: "you" for the signed-in principal, the user or token behind a `console:` id, "this
+ * Console" for the daemon's record of Console's own peer. Anything else (a Slack id, a gate's approver) as given.
+ */
+export function personLabel(by: string, me?: string): string {
+  if (me && by === me) return "you";
+  if (by.startsWith("console:token:")) return `token ${by.slice("console:token:".length)}`;
+  if (by.startsWith("console:")) return by.slice("console:".length);
+  if (by.startsWith("peer:vpp_")) return "this Console";
+  return by;
+}

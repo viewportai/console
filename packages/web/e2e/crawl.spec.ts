@@ -103,8 +103,11 @@ test("shell: navigation, theme, tenant switcher, user menu", async ({ page }) =>
     await expect(page).toHaveURL(new RegExp(`${path.replace("/", "\\/")}`));
     await w.clean(`nav ${name}`);
   }
-  for (const theme of ["Dark theme", "Light theme", "System theme"])
-    await page.getByRole("button", { name: theme }).first().click();
+  for (const theme of ["Dark theme", "Light theme", "System theme"]) {
+    const button = page.getByRole("button", { name: theme }).first();
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+  }
   await page.getByTestId("tenant-switcher").click();
   await page.getByRole("menuitem", { name: "acme" }).click();
   await expect(page).toHaveURL(/tenant=acme/);
@@ -163,15 +166,17 @@ test("inbox: pending and recent, daemon and HITL items, keyboard, edit with diff
   await page.getByTestId("answer-bar").getByRole("button", { name: /Deny/ }).click();
   await w.clean("inbox deny");
   // Recent, an answered item, the source filter, the item's session link.
-  await page.getByRole("radio", { name: /Recent/ }).click();
+  await page.getByRole("tab", { name: /Recent/ }).click();
   await expect(page).toHaveURL(/view=recent/);
   await page.getByTestId("inbox-list").locator("[data-key]").first().click();
   await expect(page.getByTestId("inbox-detail")).toContainText(/Approved by|Denied by/);
   const { daemons } = await control<{ daemons: { build_box: string } }>("/state");
   await visit(page, w, `/inbox?source=${daemons.build_box}`, "Filtered to one source");
   await page.getByRole("link", { name: "Show all" }).click();
-  await page.getByRole("radio", { name: /Recent/ }).click();
+  await page.getByRole("tab", { name: /Recent/ }).click();
   await openRow(page, file);
+  // The person who answered and the reason they typed, not the daemon's peer id.
+  await expect(page.getByTestId("inbox-detail")).toContainText("Approved by you: crawl approve");
   await page.getByRole("link", { name: /Open session/ }).click();
   await expect(page).toHaveURL(/\/sessions\//);
   await w.clean("inbox");
@@ -195,6 +200,11 @@ test("sessions: list, search and filters, the real command session, controls", a
   await page.getByLabel("Search sessions").fill("lint");
   await expect(page.getByTestId("sessions-table")).toContainText("lint");
   await page.getByLabel("Search sessions").fill("");
+  await page.getByLabel("Search sessions").fill("no session is called this");
+  await expect(page.getByText("No sessions match")).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByTestId("sessions-table")).toContainText("fix the build");
+  await expect(page.getByLabel("Search sessions")).toHaveValue("");
   for (const option of await page.getByLabel("Status").locator("option").allTextContents()) {
     await page.getByLabel("Status").selectOption({ label: option });
     await w.clean(`sessions status ${option}`);
@@ -214,6 +224,11 @@ test("sessions: list, search and filters, the real command session, controls", a
   await expect(page.getByTestId("terminal")).toContainText("all checks passed");
   await page.getByRole("tab", { name: /^Events/ }).click();
   await expect(page.getByTestId("events")).toContainText("output");
+  // No structured events: the Timeline says where the record is, and its links switch tabs.
+  await page.getByRole("tab", { name: /^Timeline/ }).click();
+  await expect(page.getByTestId("timeline-empty")).toContainText("no structured events");
+  await page.getByTestId("timeline-empty").getByRole("button", { name: "Terminal" }).click();
+  await expect(page.getByRole("tab", { name: /^Terminal/ })).toHaveAttribute("aria-selected", "true");
   await w.clean("real command");
 
   // Controls on fresh live sessions (so a repeated run finds them live): export, message, interrupt, stop.
@@ -311,7 +326,7 @@ test("evals: sources, the embedded viewer, a run, a case and every case tab", as
   await visit(page, w, "/evals", "support-agent");
   await page.getByText("support-agent").first().click();
   const embed = page.getByTestId("evals-embed");
-  await expect(embed).toContainText("Eval runs");
+  await expect(embed).toContainText("runs, newest first");
   await w.clean("evals runs");
   await embed.getByText("failed").first().click();
   await expect(page).toHaveURL(/\/evals\/src_[^/]+\/.+/);
@@ -388,6 +403,7 @@ test("daemons: list, detail, rename, paste link, pair this machine, remove dialo
     await page.goto("/daemons");
     await page.getByTestId("daemons").getByText(name, { exact: true }).click();
     await expect(page.getByText("Daemon fingerprint")).toBeVisible();
+    await expect(page.getByTestId("last-seen")).toHaveText("online now");
     await w.clean(`daemon ${name}`);
   }
   await page.getByLabel("Name").fill("laptop (crawl)");
@@ -414,6 +430,7 @@ test("pair: empty state, an invalid link, then a real pairing to its result", as
   const { fragment } = await control<{ fragment: string }>(`/offer?name=crawl-${Date.now() % 1000}`);
   await page.getByLabel("Pair link").fill(`http://127.0.0.1/pair#${fragment}`);
   await page.getByRole("button", { name: "Review" }).click();
+  await page.getByLabel(/The link came from this daemon's operator/).check();
   await page.getByRole("button", { name: "Pair", exact: true }).click();
   await expect(page.getByTestId("pair-result")).toBeVisible();
   await page.getByRole("link", { name: "Open daemon" }).click();

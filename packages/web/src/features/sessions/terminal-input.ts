@@ -46,3 +46,72 @@ export class OperatorInputGate {
     return !isEmulatorReply(data);
   }
 }
+
+/**
+ * Input for a pipe (non-pty) session: there is no tty to echo or edit lines, so the browser does both. Keys build a
+ * line that is echoed locally; Enter sends it with `\n`; Backspace edits it; Ctrl-C asks for an interrupt. Escape
+ * sequences (arrows, function keys) have no meaning on a pipe and are dropped.
+ */
+export class PipeLineEditor {
+  #line = "";
+  #afterCR = false;
+
+  /** Feed accepted operator data. Returns what to echo, the lines to send, and whether to interrupt. */
+  feed(data: string): { echo: string; send: string[]; interrupt: boolean } {
+    let echo = "";
+    const send: string[] = [];
+    let interrupt = false;
+    if (data.startsWith("\x1b")) return { echo, send, interrupt };
+    for (const ch of data) {
+      const followsCR = this.#afterCR;
+      this.#afterCR = ch === "\r";
+      if (ch === "\n" && followsCR) continue;
+      if (ch === "\r" || ch === "\n") {
+        send.push(`${this.#line}\n`);
+        this.#line = "";
+        echo += "\r\n";
+      } else if (ch === "\x7f" || ch === "\b") {
+        if (this.#line) {
+          this.#line = [...this.#line].slice(0, -1).join("");
+          echo += "\b \b";
+        }
+      } else if (ch === "\x03") {
+        this.#line = "";
+        echo += "^C\r\n";
+        interrupt = true;
+      } else if (ch >= " " || ch === "\t") {
+        this.#line += ch;
+        echo += ch;
+      }
+    }
+    return { echo, send, interrupt };
+  }
+
+  get pending(): string {
+    return this.#line;
+  }
+}
+
+/** Keystrokes for a pty session, batched into one request per burst (paste, fast typing) instead of one per key. */
+export class InputBatcher {
+  #buffer = "";
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  constructor(
+    private readonly flush: (data: string) => void,
+    private readonly delayMs = 25,
+  ) {}
+
+  push(data: string): void {
+    this.#buffer += data;
+    this.#timer ??= setTimeout(() => this.drain(), this.delayMs);
+  }
+
+  drain(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = undefined;
+    if (!this.#buffer) return;
+    const data = this.#buffer;
+    this.#buffer = "";
+    this.flush(data);
+  }
+}

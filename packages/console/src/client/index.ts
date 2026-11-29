@@ -41,6 +41,13 @@ export interface ReceiptPage {
   next: string | null;
 }
 
+/** `session()`: never a 401. */
+export interface ConsoleSession {
+  signed_in: boolean;
+  auth_mode: "local" | "tailscale" | "cloudflare-access" | "header";
+  me?: Me;
+}
+
 /** An API error: `{ code, message, details? }` with the HTTP status. */
 export class ConsoleApiError extends Error {
   override readonly name = "ConsoleApiError";
@@ -69,7 +76,10 @@ export interface DaemonView {
   peer_id: string;
   targets: { direct: string | null; relay: string | null };
   paired_at: string;
+  /** While online, `last_seen_at` is the current time. */
   last_seen_at: string | null;
+  /** Whether Console holds a live channel to the daemon now. */
+  online: boolean;
   protocol: string | null;
   version: string | null;
   child_isolation: "home" | "none" | null;
@@ -277,6 +287,11 @@ export class ConsoleClient {
     return this.request("GET", "/api/v1/me");
   }
 
+  /** Whether this client is signed in, without a 401: the auth mode, and `me` when signed in. */
+  session(): Promise<ConsoleSession> {
+    return this.request("GET", "/api/v1/session");
+  }
+
   /**
    * Local sign-in (DESIGN 3.5): exchange a single-use sign-in token (the `#t=` of a sign-in link) for a bearer
    * session token. The server requires Console's `Origin`; browsers send it, and from Node it is set to `url`.
@@ -303,15 +318,25 @@ export class ConsoleClient {
     get: async (id: string): Promise<DaemonView> =>
       (await this.request<{ daemon: DaemonView }>("GET", `/api/v1/daemons/${enc(id)}`)).daemon,
     /** The confirmation data of DESIGN 4.4, computed on the server from the link (admin). Nothing is dialed. */
-    preview: async (link: string): Promise<PairingPreview> =>
-      (await this.request<{ preview: PairingPreview }>("POST", "/api/v1/daemons/preview", { body: { link } })).preview,
-    pair: (link: string) =>
+    preview: async (link: string): Promise<PairingPreview & { already_paired?: { role: DaemonView["role"] } }> =>
+      (
+        await this.request<{ preview: PairingPreview & { already_paired?: { role: DaemonView["role"] } } }>(
+          "POST",
+          "/api/v1/daemons/preview",
+          { body: { link } },
+        )
+      ).preview,
+    /**
+     * Pair from a link. A daemon that is already paired needs `replace: true` (otherwise 409 `console.conflict`,
+     * `details.reason: "already_paired"`): the link's role is known only after pairing and may be lower.
+     */
+    pair: (link: string, options: { replace?: boolean } = {}) =>
       this.request<{
         daemon: DaemonView;
         daemon_fingerprint: string[];
         console_fingerprint: string[];
         warnings: string[];
-      }>("POST", "/api/v1/daemons", { body: { link } }),
+      }>("POST", "/api/v1/daemons", { body: { link, ...(options.replace ? { replace: true } : {}) } }),
     pairLocal: () =>
       this.request<{
         daemon: DaemonView;

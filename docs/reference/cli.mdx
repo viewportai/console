@@ -18,10 +18,10 @@ still mint a sign-in link (`open`), which signs in as the local admin, so treat 
 
 | Command | Does |
 |---|---|
-| `serve` | Run in the foreground: bind, pair the local daemon, register default sources, print a sign-in link |
+| `serve` | Run in the foreground: bind, pair the local daemon, register default sources, and sign you in (opens the browser in a terminal; `--no-open` prints the link) |
 | `up`, `down`, `logs` | Run as a background process; stop it; print `<home>/console.log` |
-| `open` | Print a new one-time sign-in link (local mode) |
-| `pair [<link>]` | Pair a daemon from a link; with no link, the daemon running as this user |
+| `open` | Print a new single-use sign-in link (local mode); in a terminal it also opens it, `--no-open` only prints |
+| `pair [<link>] [--replace]` | Pair a daemon from a link (`--replace` re-pairs one already paired); with no link, the daemon running as this user |
 | `daemons` | List paired daemons with connection state and fingerprint |
 | `daemons rm <daemon_id>` | Unpair: `peer.leave` when online, else print the revoke command for the daemon |
 | `sources` | List sources |
@@ -36,6 +36,7 @@ still mint a sign-in link (`open`), which signs in as the local admin, so treat 
 | `receipts` | Verify Console's own receipt chain |
 | `receipts anchor` | Print the chain head to keep outside Console |
 | `identity` | Print Console's peer id and where its key is stored |
+| `forget --home <dir>` | Remove keychain entries an older version left for that home (a non-default home now keeps its keys in files). Never deletes files; refuses while that Console runs |
 | `doctor` | Report the home, auth mode, key storage, sealed secrets and isolation warnings |
 
 `identity rotate` is manual in v1. Rotating means pairing every daemon again, so the CLI explains this instead of
@@ -45,7 +46,7 @@ rotating.
 
 | Option | Meaning |
 |---|---|
-| `--home <dir>` | Console's home. Default `VIEWPORT_CONSOLE_HOME`, else `~/.viewport/console` |
+| `--home <dir>` | Console's home. Default `VIEWPORT_CONSOLE_HOME`, else `~/.viewport/console`. Never inside the current folder or the temp directory (`console.home_invalid`) |
 | `--host <h>`, `--port <p>` | Bind address for `serve` (default `127.0.0.1:7071`; `--port 0` picks a free port) |
 | `--no-open` | Do not open the browser |
 | `--no-pair` | Do not pair the local daemon on start |

@@ -10,8 +10,9 @@ identity key, which daemons trust as a controller, and its tokens. If an agent r
 shell access, a prompt injection can make it connect to your daemons as Console and approve its own tool calls.
 Console cannot fix that from inside the same account. What it does:
 
-- The identity key goes to the OS keychain when one is available. Otherwise it is in `identity.json` (0600),
-  sealed when `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set.
+- For the default home (`~/.viewport/console`), the identity and review keys go to the OS keychain when one is
+  available. Any other `--home`, and the default home without a keychain, keeps them in files inside the home
+  (0600), sealed when `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set.
 - The CLI's own token has no `approve` scope, but it can mint a sign-in link, which signs in as the local admin.
   Treat it as approve-equivalent: anything that can read `<home>/cli-token` can answer approvals.
 - Secrets at rest (the review key, relay tokens, HITL secrets, store DSNs) are sealed when
@@ -21,13 +22,18 @@ Console cannot fix that from inside the same account. What it does:
   isolation.
 - Console refuses a home inside the current directory or the OS temp directory. Agents can write to both.
 
-**Child isolation.** The 0.32.0 daemon runs every agent process in an OS sandbox by default (`sandbox-exec` on
-macOS, bubblewrap on Linux) and reports `child_isolation: "home"`: its children cannot read `~/.viewport`,
-including Console's default home. A daemon that reports `"none"` (an older daemon, or isolation turned off) leaves
-agents running as the same user able to read Console's key; `doctor`, the Daemons screen and the first-run notice
-say so. For those, or for agents you do not trust at all, use a separate OS user or a container, or run Console on
-another machine. The sandbox denies Console's home at `~/.viewport/console`, or wherever the daemon's environment
-sets `VIEWPORT_CONSOLE_HOME`; a Console home anywhere else needs the daemon's `sandbox.denyRead`.
+**Child isolation.** What the daemon reports in `hello` decides what Console shows:
+
+| The daemon reports | What it means | What Console shows |
+|---|---|---|
+| `child_isolation: "home"` (the 0.32.0 default) | Every agent process runs in an OS sandbox (`sandbox-exec` on macOS, bubblewrap on Linux) that cannot read `~/.viewport`, Console's default home included | No isolation warning |
+| `"home"` on a machine with no working sandbox | The daemon fails closed: every runner is unavailable with a reason that names the fix, and no session starts | The runner as unavailable with the daemon's reason; starting a session returns the daemon's `daemon.runner_unavailable` (422) |
+| `child_isolation: "none"` (isolation turned off, or an older daemon) | Agents running as the same OS user can read the daemon's home and Console's key | A warning in `viewport-console doctor`, on the Daemons screen, and when Console pairs the daemon on this machine |
+
+For a daemon that reports `"none"`, or agents you do not trust at all, use a separate OS user or a container, or
+run Console on another machine. The sandbox denies Console's home at `~/.viewport/console`, or wherever the
+daemon's environment sets `VIEWPORT_CONSOLE_HOME`; a Console home anywhere else needs the daemon's
+`sandbox.denyRead`.
 
 ## Threats and mitigations
 

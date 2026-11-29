@@ -12,7 +12,7 @@ UI_FILES := button-variants.ts button.tsx cn.ts code-theme.ts eyebrow.tsx index.
 # instead (see check below), so tests never replace files under a live Console.
 WEB_OUT ?= packages/console/dist/web
 E2E_WEB_OUT := $(abspath $(WEB))/.e2e-web
-.PHONY: setup fix lint types test build examples docs check node-version web-build e2e e2e-web ui-sync
+.PHONY: setup fix lint types test build examples docs check node-version web-build e2e e2e-web ui-sync smoke
 
 node-version:
 	@node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22||(a===22&&b<13)) { console.error("Node "+process.versions.node+" is too old: Console needs >= 22.13 (node:sqlite). Use the version in .nvmrc."); process.exit(1) }'
@@ -66,6 +66,10 @@ e2e-web: node-version
 # already installed in the shared Playwright cache (or PLAYWRIGHT_CHROMIUM_PATH); never downloads browsers.
 e2e: e2e-web
 	cd $(WEB) && E2E_WEB_ROOT=$(E2E_WEB_OUT) $(PNPM) exec playwright test
+
+# A real start of the built Console (scripts/smoke-start.mjs): serve with a temporary --home, sign in, load the app.
+smoke: build
+	node scripts/smoke-start.mjs
 
 # Maintainers only, not part of `make check`: fails when packages/web/src/ui drifts from the website's src/ui.
 ui-sync:

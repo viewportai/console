@@ -25,7 +25,8 @@ alias viewport-daemon="node $DAEMON/dist/cli/bin.js"
 ```
 
 Throwaway homes keep an existing setup untouched: `VIEWPORT_HOME` is the daemon's home (Console reads it too, to
-find the daemon on this machine), and `--home` is Console's.
+find the daemon on this machine), and `--home` is Console's. Console's home can't be inside the current folder (it
+refuses with `console.home_invalid`, since agents can write there), so these steps use `~/vpc-try`.
 
 ## 1. Start the daemon
 
@@ -46,11 +47,12 @@ viewport-console serve --home ~/vpc-try
 #  Viewport Console  http://127.0.0.1:7071
 #  Paired this machine's daemon  Mac  vpd_hvly qpmx o46v q2yh w6bt ocyz s3  controller
 #  Undo: viewport-console daemons rm <id>, or run with --no-pair.
-#  Sign in: http://127.0.0.1:7071/login#t=...
+#  Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.
 ```
 
-`serve` opens your browser at the sign-in link; add `--no-open` to only print it. The link is single use and lasts
-10 minutes, and `viewport-console --home ~/vpc-try open` prints a new one. On start
+`serve` signs you in by opening your browser with a single-use link that lasts 10 minutes. With `--no-open` it
+prints the link instead (`Sign in: http://127.0.0.1:7071/login#t=...`). For another link later, run
+`viewport-console --home ~/vpc-try open` (add `--no-open` for a link to paste elsewhere). On start
 Console reads the daemon's owner token (0600, owned by you), asks it over its local socket for a single-use offer,
 checks the offer's key against the daemon's `hello`, and redeems it. Console then holds a `controller` pairing,
 never the owner token. Node may also print an `ExperimentalWarning` for `node:sqlite`; it is harmless.
@@ -95,3 +97,7 @@ viewport-console --home ~/vpc-try down    # or Ctrl-C in its shell
 viewport-daemon down
 rm -rf ~/vpc-try ~/vpd-try
 ```
+
+A `--home` other than the default keeps Console's keys in files inside it, so deleting the folder removes
+everything. (Older versions put them in the OS keychain; `viewport-console forget --home <dir>` removes such
+leftovers.)

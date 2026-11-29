@@ -36,10 +36,8 @@ import { Database } from "./store/db.js";
 import { assertSafeHome, ensureHome, HomeLock, resolveHome } from "./store/home.js";
 import {
   type ConsoleIdentity,
-  fileVault,
   type IdentityVault,
   keychainEntry,
-  keychainVault,
   loadOrCreateIdentity,
   memoryVault,
 } from "./store/identity.js";
@@ -47,6 +45,7 @@ import { Retention } from "./store/retention.js";
 import { loadOrCreateReviewKey, type ReviewKey } from "./store/review-key.js";
 import { type SecretBox, secretBox } from "./store/secrets.js";
 import { resealPlaintext } from "./store/secrets-audit.js";
+import { chooseVault } from "./store/vault-choice.js";
 
 export interface ConsoleOptions {
   /** Console's home. Default `~/.viewport/console` (`VIEWPORT_CONSOLE_HOME`). `false`: everything in memory. */
@@ -130,7 +129,7 @@ export interface ConsoleApp {
     rotateSecret(id: string): ReturnType<SourceRegistry["rotateSecret"]>;
   };
   daemons: {
-    pair(link: string): ReturnType<Pairing["pair"]>;
+    pair(link: string, options?: { replace?: boolean }): ReturnType<Pairing["pair"]>;
     pairLocal(): ReturnType<Pairing["pairLocal"]>;
     preview(link: string): ReturnType<Pairing["preview"]>;
     list(): ReturnType<DaemonHub["view"]>[];
@@ -195,8 +194,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
     if (home)
       for (const f of ["console.db", "console.db-wal", "console.db-shm"])
         fs.existsSync(path.join(home, f)) && fs.chmodSync(path.join(home, f), 0o600);
-    const identityVault =
-      options.identityVault ?? (home ? ((await keychainVault(home)) ?? fileVault(home, box)) : memoryVault());
+    const identityVault = options.identityVault ?? (home ? await chooseVault(home, db, box) : memoryVault());
     const identity = await loadOrCreateIdentity(identityVault);
     // Plaintext left from before an encryption key was set is sealed now.
     await resealPlaintext(db, box, home, identityVault);
@@ -341,7 +339,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
         rotateSecret: (id) => sources.rotateSecret(id),
       },
       daemons: {
-        pair: (link) => pairing.pair(link),
+        pair: (link, options) => pairing.pair(link, options),
         pairLocal: () => pairing.pairLocal(),
         preview: (link) => pairing.preview(link),
         list: () => registry.list().map((r) => hub.view(r)),

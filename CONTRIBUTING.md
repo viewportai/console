@@ -37,6 +37,10 @@ make check   # everything CI runs, in order
 | `make examples` | every TS example with node and every Python example with uv (ruff first) |
 | `make docs` | the docs and README checker (`scripts/check-docs.mjs`) |
 | `make e2e` | Playwright against the built server with in-process daemons |
+| `make smoke` | (CI, after `make check`) a real start: `serve` with a temporary home, sign-in, the app's page and assets |
+
+A scheduled workflow (`.github/workflows/cross-repo.yml`) also builds and tests Console against core's and hitl's
+main branches, so a sibling moving ahead shows up without blocking Console's own pull requests.
 
 Maintainers also run `make ui-sync LANDING=<website checkout> LANDING_REF=<branch or commit>`, outside `make check`:
 it fails when the design tokens and base components vendored in `packages/web/src/ui` drift from the website's.

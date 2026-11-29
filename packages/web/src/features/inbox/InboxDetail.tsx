@@ -24,7 +24,7 @@ import { hasBidi } from "../../lib/visible";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { type ConversationRow, foldConversation } from "../sessions/model";
-import { allowedAnswers, answerBlock, newestCopy, nextAfter, restrictionNote, upsertItem } from "./model";
+import { allowedAnswers, answerBlock, newestCopy, nextAfter, personLabel, restrictionNote, upsertItem } from "./model";
 
 type Armed = "approve" | "deny" | null;
 type Outcome = { result: AnswerResult } | { error: unknown };
@@ -42,7 +42,7 @@ export function InboxDetail({
   order: readonly InboxItem[];
   onOpen: (key: string | undefined, replace?: boolean) => void;
 }) {
-  const { client, perms, serverOffsetMs } = useApp();
+  const { client, perms, serverOffsetMs, me } = useApp();
   const queries = useQueryClient();
   // The item as the server has it now (the list may hold an older copy); live updates refresh the list copy.
   const fetched = useQuery({
@@ -339,10 +339,15 @@ export function InboxDetail({
           {item.decision && (
             <Notice tone={item.decision.answer === "approve" ? "ok" : "danger"}>
               {item.decision.answer === "approve" ? "Approved" : "Denied"} by{" "}
-              <span className="font-mono">
-                <Visible text={item.decision.by} />
-              </span>{" "}
-              {relativeTime(item.decision.at, now)}
+              <span className="font-medium" data-testid="decided-by">
+                <Visible text={personLabel(item.decision.person ?? item.decision.by, me.by)} />
+              </span>
+              {item.decision.reason ? (
+                <>
+                  : <Visible text={item.decision.reason} newlines />
+                </>
+              ) : null}{" "}
+              <span className="opacity-80">{relativeTime(item.decision.at, now)}</span>
               {item.decision.actor && (
                 <>
                   {" "}
@@ -574,7 +579,7 @@ function OutcomeNotice({ outcome, onRetry }: { outcome: Outcome; onRetry: () => 
             <>
               {result.item.decision.answer === "approve" ? "Approved" : "Denied"} by{" "}
               <span className="font-mono">
-                <Visible text={result.item.decision.by} />
+                <Visible text={personLabel(result.item.decision.person ?? result.item.decision.by)} />
               </span>{" "}
               before your answer arrived.
             </>

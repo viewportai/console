@@ -97,7 +97,8 @@ keeps no terminal output at all; it is then read live from the daemon.
 
 Secrets at rest (relay tokens, HITL secrets, store connection strings, the review key) are sealed with AES-256-GCM
 under `VIEWPORT_CONSOLE_ENCRYPTION_KEY` when set; plaintext from before a key was set is re-sealed on the next start.
-The identity and review keys go to the OS keychain when one is available. `viewport-console doctor` lists every
+The identity and review keys go to the OS keychain for the default home when one is available; any other home keeps
+them in files inside it, so a throwaway home leaves nothing behind. `viewport-console doctor` lists every
 protection that is active and every secret still in plaintext.
 
 Config precedence: flags, then `VIEWPORT_CONSOLE_*`, then `home/console.yaml`, then defaults (`127.0.0.1:7071`,
@@ -386,7 +387,7 @@ deployment easy.
 
 | # | Threat | Mitigation |
 |---|---|---|
-| 1 | A same-user agent takes over Console (reads its key or tokens) | Stated in docs and by `doctor`; keys in the keychain or sealed; the CLI token can mint sign-in links, so it is treated as approve-equivalent; the 0.32.0 daemon sandboxes its agents away from Console's home (`child_isolation: "home"`); a daemon reporting `"none"` is flagged, and its agents belong under another OS user, in a container, or on another machine |
+| 1 | A same-user agent takes over Console (reads its key or tokens) | Stated in docs and by `doctor`; keys in the keychain or sealed; the CLI token can mint sign-in links, so it is treated as approve-equivalent; the 0.32.0 daemon sandboxes its agents away from Console's home (`child_isolation: "home"`) and fails closed where no sandbox works (runners unavailable); a daemon reporting `"none"` is flagged by `doctor`, the Daemons screen and local pairing, and its agents belong under another OS user, in a container, or on another machine |
 | 2 | Script injection through agent output | React text rendering only, no HTML sinks (lint and a source check), strict CSP with Trusted Types, results served as JSON with `nosniff` |
 | 3 | Approvals crafted to look benign | Full args reachable, invisible characters made visible, large actions fetched in full and digest-checked |
 | 4 | Stale or mismatched answers | Digest checked on submit and by the source; one outbox message id per answer |

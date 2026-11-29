@@ -550,7 +550,7 @@ function Users() {
         <ErrorState error={users.error} />
       ) : (
         <div className="overflow-x-auto rounded-md border border-border">
-          <table className="vt min-w-[560px]" data-testid="users">
+          <table className="vt vt-stack sm:min-w-[560px]" data-testid="users">
             <thead>
               <tr>
                 <th>User</th>
@@ -562,10 +562,10 @@ function Users() {
             <tbody>
               {users.data.map((u) => (
                 <tr key={u.id}>
-                  <td className="font-mono text-[12.5px]">
+                  <td className="font-mono text-[12.5px]" data-label="User">
                     <Visible text={u.id} />
                   </td>
-                  <td>
+                  <td data-label="Role">
                     {u.origin === "local" ? (
                       u.role
                     ) : (
@@ -581,8 +581,12 @@ function Users() {
                       </select>
                     )}
                   </td>
-                  <td className="font-mono text-[12px] text-muted">{u.tenants ? u.tenants.join(", ") : "all"}</td>
-                  <td className="text-muted">{u.origin}</td>
+                  <td className="font-mono text-[12px] text-muted" data-label="Tenants">
+                    {u.tenants ? u.tenants.join(", ") : "all"}
+                  </td>
+                  <td className="text-muted" data-label="From">
+                    {u.origin}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -652,7 +656,7 @@ function Tokens() {
         <p className="text-sm text-muted">No tokens.</p>
       ) : (
         <div className="overflow-x-auto rounded-md border border-border">
-          <table className="vt min-w-[600px]" data-testid="tokens">
+          <table className="vt vt-stack sm:min-w-[600px]" data-testid="tokens">
             <thead>
               <tr>
                 <th>Name</th>
@@ -665,16 +669,22 @@ function Tokens() {
             <tbody>
               {tokens.data.map((t) => (
                 <tr key={t.name}>
-                  <td className="font-mono text-[12.5px]">{t.name}</td>
-                  <td className="space-x-1">
+                  <td className="font-mono text-[12.5px]" data-label="Name">
+                    {t.name}
+                  </td>
+                  <td className="space-x-1" data-label="Scopes">
                     {t.scopes.map((s) => (
                       <Pill key={s} tone={s === "approve" || s === "admin" ? "warn" : "muted"}>
                         {s}
                       </Pill>
                     ))}
                   </td>
-                  <td className="font-mono text-[12px] text-muted">{t.tenants ? t.tenants.join(", ") : "all"}</td>
-                  <td className="text-muted">{t.last_used_at ? relativeTime(t.last_used_at) : "never"}</td>
+                  <td className="font-mono text-[12px] text-muted" data-label="Tenants">
+                    {t.tenants ? t.tenants.join(", ") : "all"}
+                  </td>
+                  <td className="text-muted" data-label="Last used">
+                    {t.last_used_at ? relativeTime(t.last_used_at) : "never"}
+                  </td>
                   <td className="text-right">
                     <Button
                       variant="ghost"
@@ -805,8 +815,8 @@ function Identity() {
         </KVList>
       )}
       <p className="text-xs leading-relaxed text-muted">
-        Every daemon knows Console by this key. Rotating it means pairing every daemon again; the CLI explains how (
-        <span className="font-mono">viewport-console identity rotate</span>).
+        Every daemon knows Console by this key. Key rotation is planned; replacing this identity requires pairing every
+        daemon again.
       </p>
     </div>
   );

@@ -30,13 +30,20 @@ export function Authed() {
   const path = useRouterState({ select: (s) => s.location.href });
   const me = useQuery({
     queryKey: [...qk.me, token ?? null],
-    queryFn: () => client.me(),
+    // With a bearer session, /me (a 401 means it expired). Without one (signed out, or a proxy proves identity),
+    // the session probe, which never answers 401: a signed-out visit leaves no failed request in the console.
+    queryFn: async () => {
+      if (token) return client.me();
+      const session = await client.session();
+      return session.signed_in && session.me ? session.me : null;
+    },
     retry: false,
     staleTime: 60_000,
   });
   const offset = useQuery({
     queryKey: ["server-offset"],
     queryFn: () => measureServerOffset(client),
+    enabled: Boolean(me.data),
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -66,7 +73,7 @@ export function Authed() {
     [client, me.data, offset.data, signOut],
   );
 
-  if (me.error && isUnauthorized(me.error)) {
+  if (me.data === null || (me.error && isUnauthorized(me.error))) {
     clearSessionToken();
     return <Navigate to="/login" search={{ next: path === "/" ? undefined : path }} />;
   }

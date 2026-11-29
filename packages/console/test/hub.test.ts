@@ -117,7 +117,7 @@ describe("pairing and the hub", () => {
     await until(() => sessions.get(id, sessionId));
     expect(hub.view(registry.get(id)!).runners.map((r) => r.name)).toContain("chat");
     // A link can be redeemed once.
-    await expect(pairing.pair(link)).rejects.toMatchObject({ code: "console.pair_failed" });
+    await expect(pairing.pair(link, { replace: true })).rejects.toMatchObject({ code: "console.pair_link_used" });
     await expect(pairing.preview("https://x/pair#v=2")).rejects.toMatchObject({ code: "console.pair_link_invalid" });
   });
 
@@ -183,7 +183,7 @@ describe("pairing and the hub", () => {
     await expect(pairing.pair(evil)).rejects.toMatchObject({ code: "console.pair_target_forbidden" });
     daemon.faults.offline(true);
     await expect(pairing.pair(link)).rejects.toMatchObject({
-      code: "console.pair_failed",
+      code: "console.pair_unreachable",
       details: { reason: "unreachable" },
     });
   });

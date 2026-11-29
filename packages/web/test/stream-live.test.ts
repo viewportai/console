@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { ConsoleClient, type DaemonView, type InboxItem, type SessionView } from "@viewportai/console/client";
 import { describe, expect, it, vi } from "vitest";
+import { hasStructuredEvents } from "../src/features/sessions/SessionTimeline";
 import { insertSorted, SessionStream } from "../src/features/sessions/stream";
 import { applyLiveMessage } from "../src/lib/live";
 import {
@@ -260,5 +261,13 @@ describe("no push is lost between the list read and the live subscription", () =
     applyLiveMessage(q, { type: "session.updated", daemon_id: "vpd_a", session: s("ses_9", 3) as never });
     expect(mergeRecentSessions([]).map((x) => x.id)).toEqual(["ses_9"]);
     forgetRecent();
+  });
+});
+
+describe("the timeline of a command session", () => {
+  it("has nothing to draw when there are only status and output events", () => {
+    expect(hasStructuredEvents({ events: [{ type: "status" }, { type: "output" }] } as never)).toBe(false);
+    expect(hasStructuredEvents({ events: [{ type: "status" }, { type: "tool_call" }] } as never)).toBe(true);
+    expect(hasStructuredEvents({ events: [] } as never)).toBe(false);
   });
 });

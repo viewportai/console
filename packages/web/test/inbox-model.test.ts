@@ -8,6 +8,7 @@ import {
   groupInbox,
   newestCopy,
   nextAfter,
+  personLabel,
   restrictionNote,
   step,
   upsertItem,
@@ -187,5 +188,15 @@ describe("answers the gate allows (hitl `answers`)", () => {
     expect(restrictionNote(item())).toBeUndefined();
     expect(restrictionNote(item({ answers: ["deny"] }))).toMatch(/deny only/);
     expect(restrictionNote(item({ answers: ["approve"] }))).toMatch(/approve only/);
+  });
+});
+
+describe("who decided, as a person", () => {
+  it("names you, users, tokens and Console's own peer plainly", () => {
+    expect(personLabel("console:local", "console:local")).toBe("you");
+    expect(personLabel("console:dana", "console:local")).toBe("dana");
+    expect(personLabel("console:token:ci")).toBe("token ci");
+    expect(personLabel("peer:vpp_a71c0dk2")).toBe("this Console");
+    expect(personLabel("slack:U01ABC")).toBe("slack:U01ABC");
   });
 });

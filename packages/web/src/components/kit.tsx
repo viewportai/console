@@ -370,19 +370,49 @@ export function Segmented<T extends string>({
   onChange,
   label,
   className,
+  as = "radio",
 }: {
   value: T;
   options: readonly { value: T; label: ReactNode; count?: number }[];
   onChange: (v: T) => void;
   label: string;
   className?: string;
+  /** `tab` when it switches between views of the same list (role tablist / tab, aria-selected). */
+  as?: "radio" | "tab";
 }) {
+  const box = cn("inline-flex h-8 items-center rounded-md border border-border bg-surface-2/60 p-0.5", className);
+  const buttonClass = (on: boolean) =>
+    cn(
+      "inline-flex h-[26px] items-center gap-1.5 rounded-[3px] px-2.5 text-[13px] text-muted transition-colors hover:text-ink",
+      on && "bg-surface text-ink shadow-xs",
+    );
+  const content = (o: (typeof options)[number]) => (
+    <>
+      {o.label}
+      {o.count !== undefined && (
+        <span className={cn("font-mono text-[11px]", value === o.value ? "text-muted" : "text-faint")}>{o.count}</span>
+      )}
+    </>
+  );
+  if (as === "tab")
+    return (
+      <div role="tablist" aria-label={label} className={box}>
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            role="tab"
+            aria-selected={value === o.value}
+            onClick={() => onChange(o.value)}
+            className={buttonClass(value === o.value)}
+          >
+            {content(o)}
+          </button>
+        ))}
+      </div>
+    );
   return (
-    <div
-      role="radiogroup"
-      aria-label={label}
-      className={cn("inline-flex h-8 items-center rounded-md border border-border bg-surface-2/60 p-0.5", className)}
-    >
+    <div role="radiogroup" aria-label={label} className={box}>
       {options.map((o) => (
         // biome-ignore lint/a11y/useSemanticElements: a segmented control styled as buttons
         <button
@@ -391,17 +421,9 @@ export function Segmented<T extends string>({
           role="radio"
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
-          className={cn(
-            "inline-flex h-[26px] items-center gap-1.5 rounded-[3px] px-2.5 text-[13px] text-muted transition-colors hover:text-ink",
-            value === o.value && "bg-surface text-ink shadow-xs",
-          )}
+          className={buttonClass(value === o.value)}
         >
-          {o.label}
-          {o.count !== undefined && (
-            <span className={cn("font-mono text-[11px]", value === o.value ? "text-muted" : "text-faint")}>
-              {o.count}
-            </span>
-          )}
+          {content(o)}
         </button>
       ))}
     </div>

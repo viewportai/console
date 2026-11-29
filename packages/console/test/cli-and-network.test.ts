@@ -96,7 +96,8 @@ describe("viewport-console CLI", () => {
     await openWith(false);
     await openWith(true, "--no-open");
     expect(opened).toEqual([]);
-    expect(await openWith(true)).toBe(opened[0]);
+    expect(await openWith(true)).toMatch(/^Opened a single-use sign-in link in your browser/);
+    expect(opened).toHaveLength(1);
     expect((await run("daemons", "rm", record!.daemon_id)).out.lines[0]).toBe("Removed.");
     const bad = await run("daemons", "rm", record!.daemon_id);
     expect(bad.code).toBe(1);
@@ -270,6 +271,37 @@ describe("VIEWPORT_HOME", () => {
       await app.close();
       await server.close();
       await supervisor.close();
+    }
+  });
+});
+
+describe("serve's sign-in line", () => {
+  it("opens the browser for a person at a terminal and then does not print the used link", async () => {
+    const home = fs.mkdtempSync(path.join(os.homedir(), ".vpc-serve-open-"));
+    let stop: () => void = () => {};
+    const opened: string[] = [];
+    const lines: string[] = [];
+    const running = runCli(["--home", home, "serve", "--no-pair", "--no-sources"], {
+      out: (l) => lines.push(l),
+      err: () => {},
+      env: {},
+      cwd: os.homedir(),
+      interactive: true,
+      open: (url) => opened.push(url),
+      consoleOptions: { network: inProcessNetwork(), identityVault: memoryVault(), port: 0 },
+      untilSignal: () => new Promise<void>((r) => (stop = r)),
+    });
+    try {
+      await until(() => lines.some((l) => l.startsWith("Sign in:")) || undefined);
+      expect(opened).toHaveLength(1);
+      expect(lines.join("\n")).not.toContain("#t=");
+      expect(lines).toContain(
+        "Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.",
+      );
+    } finally {
+      stop();
+      await running;
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });

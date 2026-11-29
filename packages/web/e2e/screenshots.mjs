@@ -99,7 +99,14 @@ const shots = [
       const { fragment } = await control("/offer?name=ci-runner");
       await page.goto(`${BASE}/pair#${fragment}`);
       await page.waitForTimeout(700);
-      await page.getByTestId("pair-confirm").getByText("was started with").click();
+      await page
+        .getByTestId("pair-confirm")
+        .getByLabel(/The link came from this daemon's operator/)
+        .check();
+      await page
+        .getByTestId("pair-confirm")
+        .getByRole("button", { name: /Compare group by group/ })
+        .click();
       const boxes = page.getByTestId("fingerprint-groups").getByRole("checkbox");
       for (let i = 0; i < 4; i++) await boxes.nth(i).check();
       await page.waitForTimeout(300);

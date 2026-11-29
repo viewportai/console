@@ -93,10 +93,10 @@ as CI):
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
-| `core/` | viewportai/core | `821f9ab2aaed` |
+| `core/` | viewportai/core | `f8e4f07cec9e` |
 | `hitl/` | viewportai/hitl | `a5bad6c1da60` |
 | `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `2a0ecd011978` |
-| `evals/` | viewportai/evals | `c665a9772e44` (the web UI links `evals/viewer`) |
+| `evals/` | viewportai/evals | `03e22920737e` (the web UI links `evals/viewer`) |
 
 To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
 lines in `.github/workflows/ci.yml` together.
@@ -106,10 +106,10 @@ Clone them into one folder, then build each sibling first (`.github/workflows/ci
 ```bash
 mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
-git clone git@github.com:viewportai/core.git && git -C core checkout 821f9ab2aaed
+git clone git@github.com:viewportai/core.git && git -C core checkout f8e4f07cec9e
 git clone git@github.com:viewportai/hitl.git && git -C hitl checkout a5bad6c1da60
 git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 2a0ecd011978
-git clone git@github.com:viewportai/evals.git && git -C evals checkout c665a9772e44
+git clone git@github.com:viewportai/evals.git && git -C evals checkout 03e22920737e
 
 (cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
 (cd hitl && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
@@ -139,19 +139,22 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
 1. Look at the UI. The examples in steps 2 and 3 are self-contained (each starts its own Console), so this step is
    only for seeing Console in a browser. `--home` keeps everything in a throwaway directory instead of
    `~/.viewport/console` (`VIEWPORT_CONSOLE_HOME` works too), and `--no-pair` leaves any daemon you already run
-   alone, so an existing setup is never touched:
+   alone, so an existing setup is never touched. The home can't be inside the current folder (Console refuses it
+   with `console.home_invalid`, since agents can write there), which is why these examples use `~/vpc-try`:
 
    ```bash
    viewport-console serve --home ~/vpc-try --no-pair
    #  Viewport Console  http://127.0.0.1:7071
-   #  Sign in: http://127.0.0.1:7071/login#t=...
+   #  Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.
    ```
 
-   `serve` opens your browser at the sign-in link; add `--no-open` to only print it. The link is single use and
-   lasts 10 minutes, and `viewport-console --home ~/vpc-try open` prints a new one. Node also prints an
+   `serve` signs you in by opening your browser with a single-use link that lasts 10 minutes. With `--no-open` it
+   prints the link instead (`Sign in: http://127.0.0.1:7071/login#t=...`). For another link later, run
+   `viewport-console --home ~/vpc-try open` (add `--no-open` for a link to paste elsewhere). Node also prints an
    `ExperimentalWarning` for `node:sqlite`, which is harmless. Console also registers
    `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist (`--no-sources` turns that off). Stop
-   it with Ctrl-C and delete `~/vpc-try` when you are done.
+   it with Ctrl-C when you are done, then `rm -rf ~/vpc-try`. A `--home` other than the default keeps its keys in
+   files inside it (only the default home uses the OS keychain), so deleting the folder removes everything.
 
 2. TypeScript: run the approval round trip above, against a real daemon running a scripted agent.
 
@@ -232,7 +235,9 @@ receipt chain it shows. Each package also works without it.
   They go live at [docs.getviewport.com](https://docs.getviewport.com) with the first release.
 - [DESIGN.md](DESIGN.md): how Console works and why.
 - Security model: [docs/concepts/security.mdx](docs/concepts/security.mdx). Console's boundary is the OS account it
-  runs as; read it before exposing Console beyond loopback. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+  runs as; read it before exposing Console beyond loopback. The 0.32.0 daemon runs its agents in an OS sandbox
+  that keeps them out of Console's default home (`child_isolation: "home"`, failing closed where no sandbox works);
+  Console flags any daemon that reports no isolation. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Background
 

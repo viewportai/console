@@ -100,7 +100,8 @@ export function InboxPage() {
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
           <h1 className="text-[15px] font-medium">Inbox</h1>
           <Segmented
-            label="Show"
+            as="tab"
+            label="Inbox view"
             value={view}
             onChange={(v) =>
               void navigate({ to: "/inbox", search: { source: search.source, view: v === "pending" ? undefined : v } })
@@ -187,20 +188,17 @@ export function InboxPage() {
       <section aria-label="Approval" className={cn("min-h-0 min-w-0 flex-1", !params.key && "hidden md:block")}>
         {params.key ? (
           <InboxDetail key={params.key} itemKey={params.key} listed={selected} order={order} onOpen={open} />
-        ) : (
+        ) : counts.pending > 0 ? (
           <Empty
             icon={<RiShieldCheckLine size={18} />}
-            title={counts.pending > 0 ? `${counts.pending} waiting for an answer` : "Inbox"}
+            title={`${counts.pending} waiting for an answer`}
             className="h-full"
           >
-            {counts.pending > 0 ? (
-              <>
-                Open one, or press <Kbd>j</Kbd> to start at the top. Every answer leaves a receipt.
-              </>
-            ) : (
-              "Every approval from your daemons and HITL gates, in one place."
-            )}
+            Open one, or press <Kbd>j</Kbd> to start at the top. Every answer leaves a receipt.
           </Empty>
+        ) : (
+          // The list already says there is nothing waiting: the detail pane stays quiet instead of saying it twice.
+          <div className="h-full" data-testid="inbox-detail-empty" />
         )}
       </section>
     </div>
@@ -376,7 +374,7 @@ function Row({
               )}
               data-testid="countdown"
             >
-              {formatCountdown(ms)}
+              {ms > 0 ? `Expires in ${formatCountdown(ms)}` : formatCountdown(ms)}
             </span>
           )}
         </span>
