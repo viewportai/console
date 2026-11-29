@@ -230,7 +230,7 @@ async function dialableRecord(record: PairedDaemon, lookup?: Lookup): Promise<Pa
 }
 
 export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
-  const client = options.client ?? { name: "viewport-console", version: "0.1.0" };
+  const client = options.client ?? { name: "viewport-console", version: "0.1.1" };
   const dialer =
     (daemonId: string, identity: ConsoleIdentity, prefer?: "direct" | "relay", override?: PairedDaemon) =>
     async (onState: (s: ClientState) => void, signal?: AbortSignal) => {
@@ -431,7 +431,7 @@ export async function localSocket(socketPath: string, token: string): Promise<Lo
     });
   return {
     hello: () =>
-      request({ type: "hello", protocols: [PROTOCOL_ID], client: { name: "viewport-console", version: "0.1.0" } }),
+      request({ type: "hello", protocols: [PROTOCOL_ID], client: { name: "viewport-console", version: "0.1.1" } }),
     offer: (body) => request({ type: "pair.offer", ...body }),
     close: async () => {
       ws.close();

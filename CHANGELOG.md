@@ -3,6 +3,10 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows semantic versioning.
 
+## [0.1.1] - 2026-11-30
+
+Docs and packaging: registry-first install instructions, the Node 22.13 requirement up front and a corrected daemon dependency (`^0.32.0`).
+
 ## [0.1.0] - 2026-11-29
 
 The first version of Viewport Console, released on npm as a preview.
