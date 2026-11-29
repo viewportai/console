@@ -11,6 +11,7 @@ import { type KeyringEntry, loadOrCreateIdentity } from "../src/store/identity.j
 import { loadOrCreateReviewKey } from "../src/store/review-key.js";
 import { secretBox } from "../src/store/secrets.js";
 import { chooseVault } from "../src/store/vault-choice.js";
+import { testSessionCwd } from "../src/testing/session-cwd.js";
 
 function keychain(failing: Set<string>, store = new Map<string, string>()) {
   return {
@@ -108,7 +109,7 @@ describe("a session that ends and then runs again", () => {
       ({
         id: "ses_00000000000000000000000001",
         runner: "agent",
-        cwd: "/tmp",
+        cwd: testSessionCwd(),
         status: ended ? "exited" : "running",
         created_at: now,
         ...(ended ? { ended_at: now } : {}),

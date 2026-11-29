@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { DaemonTransport } from "../src/daemons/transport.js";
 import { createTestConsole, TEST_CONSOLE_URL } from "../src/testing/index.js";
+import { testSessionCwd } from "../src/testing/session-cwd.js";
 
 const SECRET = "Bearer abcdefghijklmnopqrstuvwxyz0123456789";
 const RAW = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -75,7 +76,7 @@ describe("approval reasons, rebuilt approvals and dropped events", () => {
     const info = {
       id: sid,
       runner: "agent",
-      cwd: "/tmp",
+      cwd: testSessionCwd(),
       status: "waiting_approval",
       created_at: at,
       last_seq: 10,

@@ -307,16 +307,17 @@ test("a refused start shows the daemon's message under the working directory and
   await signIn(page, "/sessions/new");
   await page.getByLabel("Daemon", { exact: true }).selectOption({ label: "workstation" });
   await page.getByLabel("Runner").selectOption("command");
-  await page.getByLabel("Working directory on the daemon's machine").fill("/System/Library");
+  // A system folder that exists on macOS and Linux: Console finds it, and the daemon refuses it as a working directory.
+  await page.getByLabel("Working directory on the daemon's machine").fill("/usr/share");
   await page.getByLabel("Command").fill("ls -la");
   await page.getByRole("button", { name: "Start session" }).click();
   await expect(page.getByTestId("cwd-refusal")).toBeVisible();
-  await expect(page.getByTestId("cwd-refusal")).toContainText(/System/);
+  await expect(page.getByTestId("cwd-refusal")).toContainText(/usr/);
   // The daemon's own code, not a generic gateway error.
   await expect(page.getByTestId("cwd-refusal")).toContainText(/daemon\./);
   await expect(page).toHaveURL(/\/sessions\/new/);
   await expect(page.getByLabel("Command")).toHaveValue("ls -la");
-  await expect(page.getByLabel("Working directory on the daemon's machine")).toHaveValue("/System/Library");
+  await expect(page.getByLabel("Working directory on the daemon's machine")).toHaveValue("/usr/share");
 });
 
 test("a pipe session takes typed lines: local echo, \\n on Enter, no resize, and the Send box ends the line", async ({

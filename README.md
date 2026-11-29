@@ -98,10 +98,10 @@ of every agent session's working directory, including a coding agent you run you
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
-| `core/` | viewportai/core | `48aa1e1d165c` |
-| `hitl/` | viewportai/hitl | `8909686d3bfe` |
-| `daemon/` | viewportai/daemon (the daemon's 0.32.0 rebuild) | `bdb12c0220d3` |
-| `evals/` | viewportai/evals | `0553de7ed996` (the web UI links `evals/viewer`) |
+| `core/` | viewportai/core | `ed0dabc85079` |
+| `hitl/` | viewportai/hitl | `232182bb5ccd` |
+| `daemon/` | viewportai/daemon (the daemon's 0.32.0 rebuild) | `32dc54a6e419` |
+| `evals/` | viewportai/evals | `ce6b06334158` (the web UI links `evals/viewer`) |
 
 To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
 lines in `.github/workflows/ci.yml` together.
@@ -111,10 +111,10 @@ Clone them into one folder, then build each sibling first (`.github/workflows/ci
 ```bash
 mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
-git clone git@github.com:viewportai/core.git && git -C core checkout 48aa1e1d165c
-git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 8909686d3bfe
-git clone git@github.com:viewportai/daemon.git && git -C daemon checkout bdb12c0220d3
-git clone git@github.com:viewportai/evals.git && git -C evals checkout 0553de7ed996
+git clone git@github.com:viewportai/core.git && git -C core checkout ed0dabc85079
+git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 232182bb5ccd
+git clone git@github.com:viewportai/daemon.git && git -C daemon checkout 32dc54a6e419
+git clone git@github.com:viewportai/evals.git && git -C evals checkout ce6b06334158
 
 (cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
 (cd hitl && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
@@ -217,7 +217,8 @@ alias viewport-daemon="node $PWD/../daemon/dist/cli/bin.js"
    `rm -rf ~/vpc-try ~/.viewport/vpd-try ~/vp-demo`. The
    [docs quickstart](docs/quickstart.mdx) walks through this step by step.
 
-   Only the daemon started here hides these homes. Any daemon you already run hides neither: its agents can read
+   Only the daemon started here hides Console's home. Daemons of this release also register their homes and keep
+   each other's agents out of them, but an older daemon you already run hides neither: its agents can read
    `~/vpc-try` (Console's keys and CLI token) and `~/.viewport/vpd-try` (this daemon's owner token, identity and
    peers): being under `~/.viewport` keeps agents from writing there, not from reading. Do
    not leave untrusted agents running under your other daemons while you try this, and delete both homes after.

@@ -7,9 +7,6 @@
  *   const daemon = await tc.pairDaemon(createTestSupervisor({ runners: [fakeRunner("agent", [...])] }));
  *   const dana = await tc.as("dana", "controller");
  */
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 import type { Clock as CoreClock } from "@viewportai/core";
 import { SequentialIds } from "@viewportai/core/testing";
@@ -47,19 +44,9 @@ export {
 /** The origin a test Console answers on (no port is bound). */
 export const TEST_CONSOLE_URL = "http://console.test";
 
-let sessionCwd: string | undefined;
-/**
- * A working directory for sessions started through Console's API in tests: an empty folder of its own under the OS
- * temp dir, removed when the process exits. Never `/tmp` or `/`: Console refuses a cwd that contains the folder it
- * runs from, and a checkout may live under `/tmp`.
- */
-export function testSessionCwd(): string {
-  if (sessionCwd) return sessionCwd;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vpc-session-"));
-  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
-  sessionCwd = dir;
-  return dir;
-}
+import { testSessionCwd } from "./session-cwd.js";
+
+export { testSessionCwd };
 
 export interface TestDaemon extends InProcessDaemon {
   readonly daemon_id: string;
@@ -207,7 +194,7 @@ export async function createTestConsole(
       return Object.assign(daemon, {
         daemon_id: result.daemon.daemon_id,
         start: (runner: string, startOptions: Record<string, unknown> = {}) =>
-          supervisor.start(runner as never, { cwd: "/tmp", ...startOptions } as never),
+          supervisor.start(runner as never, { cwd: testSessionCwd(), ...startOptions } as never),
       });
     },
     async gate(gateOptions = {}) {

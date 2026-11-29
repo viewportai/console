@@ -14,7 +14,7 @@ import { createTestRelay, createTestSupervisor, exit, fakeRunner, say } from "@v
 const relay = await createTestRelay(); // open, loopback; a real relay asks for tokens
 const supervisor = createTestSupervisor({ runners: [fakeRunner("agent", [say("over the relay"), exit(0)])] });
 const hub = await connectRelay(supervisor, { url: relay.url, serve: { name: "build-box" } });
-const offer = await hub.server.pair({ relayUrl: relay.url }); // what `viewport-daemon pair --relay` prints
+const offer = await hub.server.pair({ role: "controller", relayUrl: relay.url }); // what `viewport-daemon pair --role controller --relay` prints
 // #endregion
 
 const app = await createConsole({ home: false });

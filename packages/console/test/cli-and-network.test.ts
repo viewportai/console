@@ -10,6 +10,7 @@ import { inProcessDaemon, inProcessNetwork } from "../src/daemons/in-process.js"
 import { memoryVault } from "../src/store/identity.js";
 import { until } from "../src/testing/index.js";
 import "../src/testing/vitest.js";
+import { testSessionCwd } from "../src/testing/session-cwd.js";
 
 const made: string[] = [];
 const scratch = (prefix: string) => {
@@ -191,14 +192,14 @@ describe("the real daemon network (serve over Direct, the local socket)", () => 
       clock: supervisor.clock,
     });
     try {
-      const offer = await server.pair({ directUrl: server.directUrl! });
+      const offer = await server.pair({ role: "controller", directUrl: server.directUrl! });
       const preview = await app.daemons.preview(offer.link);
       expect(preview.targets.direct).toBe(server.directUrl);
       const paired = await app.daemons.pair(offer.link);
       const id = paired.daemon.daemon_id;
       expect(server.peers()[0]?.peer_id).toBe(app.identity.peerId);
       await until(() => app.services.hub.isOnline(id) || undefined);
-      const session = await supervisor.start("agent" as never, { cwd: "/tmp" } as never);
+      const session = await supervisor.start("agent" as never, { cwd: testSessionCwd() } as never);
       await until(() => app.services.inbox.list(app.services.system, { status: "pending" })[0]);
       const item = app.services.inbox.list(app.services.system, { status: "pending" })[0]!;
       const result = await app.services.inbox.answer(item.key, app.services.system, {

@@ -27,7 +27,7 @@ const app = await createConsole({ home: false });
 const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "vpc-agent-"));
 
 try {
-  const { daemon: paired } = await app.daemons.pair((await daemon.pair()).link);
+  const { daemon: paired } = await app.daemons.pair((await daemon.pair({ role: "controller" })).link);
   const listening = await app.listen({ port: 0 });
   // An operator token starts the session; the bot's token can only read and answer approvals. A token may answer
   // only when an admin gave it the `approve` scope (DESIGN 1.4).

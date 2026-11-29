@@ -37,7 +37,8 @@ can write to it, so Console refuses it with `console.home_invalid`. The daemon's
 `~/.viewport`, which no daemon ever allows as a session's working directory or as a place agents may write.
 
 The export protects these homes from the daemon started here, not from daemons you already run: those were started
-without it, so their agents can read `~/vpc-try` (Console's keys and CLI token) and `~/.viewport/vpd-try` (this
+without it. Daemons of this release register their homes and keep each other's agents out of them, but they still
+read Console's home, and an older daemon reads both: their agents can read `~/vpc-try` (Console's keys and CLI token) and `~/.viewport/vpd-try` (this
 daemon's owner token, identity and peers; `~/.viewport` keeps agents from writing there, not from reading). Do not leave untrusted agents running under other daemons while you try this, and
 delete both homes after (step 5). Because of this, in any home but the default, Console gives the CLI's sign-in
 links (`viewport-console open`) and the CLI's token itself read only, and you act in the session `serve` opens. The default

@@ -172,6 +172,8 @@ daemon again; in v0.1 that is manual (17).
 ### 4.2 Pairing by link
 
 `viewport-daemon pair` prints a link whose fragment carries the daemon's key, a single-use offer and its targets.
+The link grants the role it was made with: `--role controller` for a Console that controls, viewer (watch only)
+without it.
 The browser strips the fragment from history at once and shows a confirmation (4.4); the admin's Pair posts the link
 to the server, which runs the daemon client's `pair()`:
 

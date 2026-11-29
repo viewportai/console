@@ -29,20 +29,20 @@ jobs:
         # Pins: the same commits as the README's Install table. Move them together (README: "To move a pin").
         with:
           repository: viewportai/core
-          ref: 48aa1e1d165cb079bbcb34c0a6adf074b6673914
+          ref: ed0dabc850797cfa912b48144f6c84f1a6b49da8
           path: core
           ssh-key: "${{ secrets.CORE_DEPLOY_KEY }}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: viewportai/hitl
-          ref: 8909686d3bfe27505bf230cb4e1556ee91401872
+          ref: 232182bb5ccde08dd847a0960570575b1426f4bb
           path: hitl
           ssh-key: "${{ secrets.HITL_DEPLOY_KEY }}"
       # The daemon's 0.32 rebuild, from the repo named once in DAEMON_REPO at the top.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ env.DAEMON_REPO }}
-          ref: bdb12c0220d3f541f92666f5c34e999eacac3ef1
+          ref: 32dc54a6e4190bd184ec6bc5f84d15a88d32864a
           path: daemon
           ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
       # @viewportai/evals-viewer lives in the evals repo under viewer/ (on main, its default branch);
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: viewportai/evals
-          ref: 0553de7ed996dee38f55d9374abed9dd1ceb5902
+          ref: ce6b06334158cd727e497421fa2a7557292a6582
           path: evals
           ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}"
       # pnpm first, so setup-node can restore the shared pnpm store (same pattern as viewportai/context).

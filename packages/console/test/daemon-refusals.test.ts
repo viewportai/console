@@ -53,7 +53,9 @@ describe("daemon refusals", () => {
     const daemon = await serve(supervisor, { socket: false, direct: { host: "127.0.0.1", port: 0 }, name: "iso" });
     const app = await createConsole({ home: false, env: {}, identityVault: memoryVault(), webRoot: false });
     try {
-      const { daemon: paired } = await app.daemons.pair((await daemon.pair({ directUrl: daemon.directUrl! })).link);
+      const { daemon: paired } = await app.daemons.pair(
+        (await daemon.pair({ role: "controller", directUrl: daemon.directUrl! })).link,
+      );
       const view = app.services.hub.view(app.services.registry.get(paired.daemon_id)!);
       const runner = view.runners.find((r) => r.name === "command");
       const { token } = await app.tokens.create("ops", ["read", "control"]);

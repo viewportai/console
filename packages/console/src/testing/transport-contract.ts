@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DaemonRequestError, type DaemonTransport } from "../daemons/transport.js";
 import { daemonIdOf } from "../pairing/keys.js";
 import { fromBase64Url, fromUtf8 } from "../util/encoding.js";
+import { testSessionCwd } from "./session-cwd.js";
 
 /** What a transport implementation hands the contract suite: an open transport to a daemon over `supervisor`. */
 export interface TransportHarness {
@@ -128,7 +129,7 @@ export function describeDaemonTransport(
     }
 
     const start = (t: DaemonTransport, runner: string, extra: Record<string, unknown> = {}) =>
-      t.request({ type: "session.start", runner, cwd: "/tmp", ...extra });
+      t.request({ type: "session.start", runner, cwd: testSessionCwd(), ...extra });
 
     const pendingOf = async (t: DaemonTransport, id: string) =>
       until(async () => {
@@ -360,7 +361,7 @@ export function describeDaemonTransport(
       const session = await supervisor.start(
         "chat" as never,
         {
-          cwd: "/tmp",
+          cwd: testSessionCwd(),
           attributes: { notes: "n".repeat(30_000) },
         } as never,
       );

@@ -1,6 +1,7 @@
 import type { SessionInfo } from "@viewportai/daemon/protocol";
 import { describe, expect, it } from "vitest";
 import { createTestConsole } from "../src/testing/index.js";
+import { testSessionCwd } from "../src/testing/session-cwd.js";
 
 const DAY = 24 * 60 * 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -9,7 +10,7 @@ function session(id: string, endedAt: string | undefined): SessionInfo {
   return {
     id,
     runner: "agent",
-    cwd: "/tmp",
+    cwd: testSessionCwd(),
     status: endedAt ? "exited" : "running",
     created_at: iso(0),
     ...(endedAt ? { ended_at: endedAt } : {}),

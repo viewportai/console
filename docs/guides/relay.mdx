@@ -10,9 +10,12 @@ On the daemon's machine:
 
 ```bash
 viewport-daemon up --relay wss://relay.example.com --relay-token-file ~/.viewport/daemon/relay-token
-viewport-daemon pair --relay wss://relay.example.com --console https://console.example.com
+viewport-daemon pair --role controller --relay wss://relay.example.com --console https://console.example.com
 #  prints a link; open it where Console is signed in, or paste it into `viewport-console pair "<link>"`
 ```
+
+`--role controller` lets Console start and steer sessions and answer approvals. A link made without a role pairs
+Console as a viewer, which can only watch.
 
 The same flow in one process: an in-process relay, a daemon registered on it, and Console redeeming the link.
 

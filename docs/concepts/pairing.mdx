@@ -25,6 +25,8 @@ Redeeming it runs the pair handshake against the daemon key from the link. Conso
   `viewport-daemon peers ls` to audit.
 - Console dials only `ws:` and `wss:` targets, and never link-local, cloud metadata or unspecified addresses.
   Loopback and private ranges are allowed, because LAN pairing is the point.
+- A link carries the role the daemon grants. `viewport-daemon pair --role controller` lets Console start sessions
+  and answer approvals; a link made without `--role` pairs Console as a viewer, which can only watch.
 - The daemon CLI can put Console's address in the link with `viewport-daemon pair --console <url>`. There is no
   QR code yet: copy the link.
 

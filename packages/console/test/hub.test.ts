@@ -19,6 +19,7 @@ import { SessionStore } from "../src/daemons/session-store.js";
 import { Database } from "../src/store/db.js";
 import { loadOrCreateIdentity, memoryVault } from "../src/store/identity.js";
 import { secretBox } from "../src/store/secrets.js";
+import { testSessionCwd } from "../src/testing/session-cwd.js";
 import { until } from "../src/testing/transport-contract.js";
 import { FAKE_ANTHROPIC_KEY } from "./support/fake-secrets.js";
 
@@ -60,7 +61,7 @@ async function setup(options: { cache?: ConstructorParameters<typeof EventCache>
 }
 
 const startChat = async (daemon: InProcessDaemon, runner = "chat") =>
-  (await daemon.supervisor.start(runner as never, { cwd: "/tmp" } as never)).id;
+  (await daemon.supervisor.start(runner as never, { cwd: testSessionCwd() } as never)).id;
 
 describe("presence", () => {
   it("dedupes by presence, tracks holes and compaction", () => {
