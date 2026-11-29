@@ -6,14 +6,13 @@ on:
 permissions:
   contents: read
 env:
-  DAEMON_REPO: viewportai/daemon-ci # until go-public; flips to viewportai/daemon
+  DAEMON_REPO: viewportai/daemon
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 # Until @viewportai/core, @viewportai/daemon, @viewportai/hitl and @viewportai/evals-viewer are published, the
 # sibling repos are checked out inside the workspace at the paths packages/console/package.json links, each pinned
-# to an exact commit (the same pins as the README). The deploy keys (CORE_DEPLOY_KEY, DAEMON_DEPLOY_KEY,
-# HITL_DEPLOY_KEY, EVALS_DEPLOY_KEY) give read access to the sibling repos.
+# to an exact commit (the same pins as the README). The sibling repos are public.
 jobs:
   ts:
     runs-on: ubuntu-latest
@@ -31,20 +30,17 @@ jobs:
           repository: viewportai/core
           ref: ed0dabc850797cfa912b48144f6c84f1a6b49da8
           path: core
-          ssh-key: "${{ secrets.CORE_DEPLOY_KEY }}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: viewportai/hitl
           ref: 232182bb5ccde08dd847a0960570575b1426f4bb
           path: hitl
-          ssh-key: "${{ secrets.HITL_DEPLOY_KEY }}"
       # The daemon's 0.32 rebuild, from the repo named once in DAEMON_REPO at the top.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ env.DAEMON_REPO }}
           ref: 32dc54a6e4190bd184ec6bc5f84d15a88d32864a
           path: daemon
-          ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
       # @viewportai/evals-viewer lives in the evals repo under viewer/ (on main, its default branch);
       # packages/web links it at ../evals/viewer.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -52,7 +48,6 @@ jobs:
           repository: viewportai/evals
           ref: ce6b06334158cd727e497421fa2a7557292a6582
           path: evals
-          ssh-key: "${{ secrets.EVALS_DEPLOY_KEY }}"
       # pnpm first, so setup-node can restore the shared pnpm store (same pattern as viewportai/context).
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         # The workspace root is the parent of console/, so point the action at Console's packageManager field.
