@@ -9,6 +9,7 @@ import { daemonsQuery } from "../../lib/queries";
 import { commandArgv, hasShellSyntax, quoteWord } from "../../lib/shellwords";
 import { visibleText } from "../../lib/visible";
 import { Button } from "../../ui/button";
+import { rememberTerminal } from "./model";
 
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
@@ -41,11 +42,8 @@ export function NewSessionPage() {
   const [key, setKey] = useState(newKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  // A refusal about the working directory (the daemon's sandbox, a missing path) shows under that field.
-  const refusal = error ? describeError(error) : undefined;
-  const cwdRefusal =
-    refusal &&
-    (/\bcwd\b|working dir|director|system location|sandbox|isolation/i.test(refusal.message) ? refusal : undefined);
+  // A refusal about the working directory shows under that field; every other error in the general alert.
+  const cwdRefusal = error && isCwdRefusal(error) ? describeError(error) : undefined;
   const isCommand = runnerInfo?.name === "command";
   const argv = useMemo(() => commandArgv(command, viaShell), [command, viaShell]);
   const unavailable = (daemon?.runners ?? []).filter((r) => !r.available);
@@ -80,6 +78,7 @@ export function NewSessionPage() {
         // Always explicit: an absent `terminal` lets the daemon pick a pty.
         terminal: Boolean(terminal && runnerInfo.capabilities.terminal),
       });
+      rememberTerminal(session.id, Boolean(terminal && runnerInfo.capabilities.terminal));
       await navigate({
         to: "/sessions/$daemonId/$sessionId",
         params: { daemonId: daemon.daemon_id, sessionId: session.id },
@@ -210,7 +209,11 @@ export function NewSessionPage() {
             <div id="argv" className="mt-2 text-xs" data-testid="argv-preview">
               {command.trim() === "" ? null : argv.ok ? (
                 <p className="text-muted">
-                  Runs <span className="font-mono text-ink">{argv.words.map(quoteWord).join(" ")}</span>
+                  {/* Hidden and direction-changing characters are made visible here; the argv sent is unchanged. */}
+                  Runs{" "}
+                  <span className="font-mono text-ink">
+                    <Visible text={argv.words.map(quoteWord).join(" ")} />
+                  </span>
                   {!viaShell && hasShellSyntax(command) && (
                     <span className="mt-1 block text-warning-ink">
                       Shell operators like &amp;&amp; and | stay plain words unless it runs through a shell.
@@ -316,4 +319,12 @@ export function NewSessionPage() {
 export function shortReason(reason: string, max = 60): string {
   const first = reason.split(/(?<=[.!?])\s/)[0] ?? reason;
   return first.length > max ? `${first.slice(0, max - 1).trimEnd()}…` : first;
+}
+
+/** A daemon refusal about the working directory carries `details.cwd` (directly, or in the daemon's own details). */
+export function isCwdRefusal(error: unknown): boolean {
+  const details = (error as { details?: Record<string, unknown> })?.details;
+  if (!details) return false;
+  const daemon = details.daemon as { details?: Record<string, unknown> } | undefined;
+  return details.cwd !== undefined || daemon?.details?.cwd !== undefined;
 }

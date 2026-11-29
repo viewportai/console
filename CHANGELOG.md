@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0] - Unreleased
 
-The first version of Viewport Console. Nothing is published yet; the first release is planned for December 2026.
+The first version of Viewport Console. Nothing is published yet.
 
 ### Added
 

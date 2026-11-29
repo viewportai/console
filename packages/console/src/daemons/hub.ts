@@ -111,6 +111,11 @@ export interface DaemonHubOptions {
   clock: Clock;
   random?: () => number;
   logger?: { warn(message: string, fields?: Record<string, unknown>): void };
+  /**
+   * The current Direct URL of the daemon on this machine, from its `daemon.json`, when it is the daemon `daemonId`
+   * (DESIGN 4.6). Read again on every failed dial, so a local daemon restarted on another port is found again.
+   */
+  localDirect?: (daemonId: string) => string | undefined;
 }
 
 /**
@@ -190,10 +195,23 @@ export class DaemonHub {
       await connection.transport.open();
     } catch {
       this.events.emit("daemon", { daemon_id: connection.daemonId });
-      this.#schedule(connection);
+      this.#schedule(connection, this.#retarget(connection.daemonId) ? 0 : undefined);
       return;
     }
     await this.#online(connection);
+  }
+
+  /**
+   * The local daemon moved (restarted on another Direct port): store its new address so the next dial uses it.
+   * Returns whether it changed.
+   */
+  #retarget(daemonId: string): boolean {
+    const url = this.o.localDirect?.(daemonId);
+    const record = this.o.registry.get(daemonId);
+    if (!url || !record || record.direct_url === url) return false;
+    this.o.registry.update(daemonId, { direct_url: url });
+    this.o.logger?.warn("the local daemon moved; dialing its new address", { daemon_id: daemonId, direct_url: url });
+    return true;
   }
 
   /** Reconnect with full jitter, 1 s to 60 s; up to 10 minutes after a claimed `daemon.peer_unknown` (DESIGN 4.6). */

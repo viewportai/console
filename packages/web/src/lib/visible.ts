@@ -43,3 +43,15 @@ export function hasBidi(text: string): boolean {
   }
   return false;
 }
+
+/**
+ * Shorten a long path in the middle, keeping its start and its last segments ("/Users/me/…/app/src"), so the
+ * part that tells paths apart stays visible. Code points are counted, so a surrogate pair is never split.
+ */
+export function middleTruncate(text: string, max: number): string {
+  const chars = [...text];
+  if (chars.length <= max) return text;
+  const keep = max - 1;
+  const tail = Math.ceil(keep * 0.6);
+  return `${chars.slice(0, keep - tail).join("")}…${chars.slice(chars.length - tail).join("")}`;
+}

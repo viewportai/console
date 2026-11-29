@@ -15,9 +15,9 @@ import {
 import { EventCache, type EventCacheOptions, type Redactor } from "./cache/event-cache.js";
 import { type Clock, isoAt, systemClock } from "./clock.js";
 import { type ConfigFile, isLoopback, type ResolvedConfig, readConfigFile, resolveConfig } from "./config/config.js";
-import { clientNetwork } from "./daemons/client-network.js";
+import { clientNetwork, localDaemonHome, readDaemonState } from "./daemons/client-network.js";
 import { DaemonHub } from "./daemons/hub.js";
-import { Pairing } from "./daemons/pairing.js";
+import { loopbackFor, Pairing } from "./daemons/pairing.js";
 import { DaemonRegistry } from "./daemons/registry.js";
 import { SessionStore } from "./daemons/session-store.js";
 import type { DaemonNetwork } from "./daemons/transport.js";
@@ -37,9 +37,9 @@ import { assertSafeHome, ensureHome, HomeLock, resolveHome } from "./store/home.
 import {
   type ConsoleIdentity,
   type IdentityVault,
-  keychainEntry,
   loadOrCreateIdentity,
   memoryVault,
+  probeKeychain,
 } from "./store/identity.js";
 import { Retention } from "./store/retention.js";
 import { loadOrCreateReviewKey, type ReviewKey } from "./store/review-key.js";
@@ -130,7 +130,7 @@ export interface ConsoleApp {
   };
   daemons: {
     pair(link: string, options?: { replace?: boolean }): ReturnType<Pairing["pair"]>;
-    pairLocal(): ReturnType<Pairing["pairLocal"]>;
+    pairLocal(options?: { keep?: boolean }): ReturnType<Pairing["pairLocal"]>;
     preview(link: string): ReturnType<Pairing["preview"]>;
     list(): ReturnType<DaemonHub["view"]>[];
     remove(daemonId: string): ReturnType<Pairing["unpair"]>;
@@ -235,6 +235,17 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       clock,
       ...(options.random ? { random: options.random } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
+      // Only for the real network: the daemon on this machine records where it listens in daemon.json.
+      ...(options.network
+        ? {}
+        : {
+            localDirect: (daemonId: string) => {
+              const state = readDaemonState(localDaemonHome(config.daemon.home ?? env.VIEWPORT_HOME));
+              return state.daemonId === daemonId && typeof state.directUrl === "string"
+                ? loopbackFor(state.directUrl)
+                : undefined;
+            },
+          }),
     });
     const pairing = new Pairing({
       hub,
@@ -251,11 +262,23 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       boundUrl ??
       `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
     let reviewKeyPromise: Promise<ReviewKey> | undefined;
-    const reviewKeychain =
+    // With the identity in the keychain, the review key lives there too. A keychain that fails to read the review key
+    // must never lead to minting a new one (gates trust the old public key): the first use refuses instead.
+    const reviewProbe =
       home && identityVault.kind === "keychain"
-        ? await keychainEntry("viewport-console-review", path.resolve(home))
+        ? await probeKeychain("viewport-console-review", path.resolve(home))
         : undefined;
-    const reviewKey = () => (reviewKeyPromise ??= loadOrCreateReviewKey(db, box, reviewKeychain));
+    const reviewKey = () =>
+      (reviewKeyPromise ??=
+        reviewProbe?.state === "unavailable"
+          ? Promise.reject(
+              new ConsoleError(
+                "console.identity_invalid",
+                "The OS keychain could not read Console's review key. Unlock the keychain and restart Console; it will not create a new review key, which would make every HITL gate reject its answers.",
+                { details: { keychain: "unavailable" }, cause: reviewProbe.cause },
+              ),
+            )
+          : loadOrCreateReviewKey(db, box, reviewProbe?.state === "ok" ? reviewProbe.entry : undefined));
     const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey);
     for (const source of config.sources) await sources.add(source as SourceInput);
     const stores = new HitlStores((source) => sources.storeTarget(source));
@@ -340,7 +363,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       },
       daemons: {
         pair: (link, options) => pairing.pair(link, options),
-        pairLocal: () => pairing.pairLocal(),
+        pairLocal: (options) => pairing.pairLocal(options),
         preview: (link) => pairing.preview(link),
         list: () => registry.list().map((r) => hub.view(r)),
         remove: (id) => pairing.unpair(id),

@@ -177,4 +177,16 @@ export const MIGRATIONS: readonly string[] = [
     created_at TEXT NOT NULL
   );
   `,
+  // 2: retention by Console's own clock (when Console first saw a session ended), and tombstones so a pruned ended
+  // session is not taken back from the next sessions.list (DESIGN 3.3).
+  `
+  ALTER TABLE sessions ADD COLUMN ended_seen_at TEXT;
+  UPDATE sessions SET ended_seen_at = updated_at WHERE ended_at IS NOT NULL;
+  CREATE TABLE pruned_sessions (
+    daemon_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pruned_at TEXT NOT NULL,
+    PRIMARY KEY (daemon_id, session_id)
+  );
+  `,
 ];

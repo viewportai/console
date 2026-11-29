@@ -72,17 +72,54 @@ describe("pipe sessions: readable output and line input", () => {
   it("batches pty keystrokes into one request per burst", () => {
     vi.useFakeTimers();
     const sent: string[] = [];
-    const b = new InputBatcher((d) => sent.push(d), 25);
+    const b = new InputBatcher((d) => sent.push(d));
     b.push("l");
     b.push("s");
+    vi.advanceTimersByTime(60);
+    expect(sent).toEqual([]); // plain keys wait for company
+    // Enter goes at once, with what was buffered.
     b.push("\r");
-    expect(sent).toEqual([]);
-    vi.advanceTimersByTime(30);
     expect(sent).toEqual(["ls\r"]);
     b.push("x");
-    b.drain();
-    b.drain();
+    vi.advanceTimersByTime(71);
     expect(sent).toEqual(["ls\r", "x"]);
+    // Control keys and escape sequences (Ctrl-C, an arrow) are not delayed either.
+    b.push("y");
+    b.push("\u0003");
+    b.push("\u001b[A");
+    expect(sent).toEqual(["ls\r", "x", "y\u0003", "\u001b[A"]);
+    b.drain();
+    expect(sent).toHaveLength(4);
     vi.useRealTimers();
+  });
+});
+
+describe("whether a session runs on a pty", () => {
+  it("prefers the session's own flag, then its output, then the flag sent at start; unknown is a pipe", async () => {
+    const { isPtySession, rememberTerminal } = await import("../src/features/sessions/model");
+    const base = { outputStreams: [] as string[] };
+    expect(isPtySession({ ...base, session: { id: "s1", terminal: true } })).toBe(true);
+    expect(isPtySession({ ...base, session: { id: "s1", terminal: false }, outputStreams: ["pty"] })).toBe(false);
+    expect(isPtySession({ ...base, session: { id: "s1" }, outputStreams: ["stdout"] })).toBe(false);
+    expect(isPtySession({ ...base, session: { id: "s1" }, outputStreams: ["pty"] })).toBe(true);
+    // A pty session started here that has written nothing yet is still a pty.
+    rememberTerminal("s2", true);
+    expect(isPtySession({ ...base, session: { id: "s2" } })).toBe(true);
+    rememberTerminal("s3", false);
+    expect(isPtySession({ ...base, session: { id: "s3" } })).toBe(false);
+    expect(isPtySession({ ...base, session: { id: "s4" } })).toBe(false);
+  });
+});
+
+describe("a command session's conversation", () => {
+  it("has nothing to show when only lifecycle rows exist", async () => {
+    const { hasConversation } = await import("../src/features/sessions/model");
+    const status = { kind: "status", key: "s", seq: 1, at: "", status: "running", previous: null } as const;
+    const exit = { kind: "exit", key: "e", seq: 2, at: "", exit_code: 0, signal: null } as const;
+    expect(hasConversation([])).toBe(false);
+    expect(hasConversation([status, exit])).toBe(false);
+    expect(
+      hasConversation([exit, { kind: "error", key: "x", seq: 3, at: "", code: "c", message: "m", truncations: [] }]),
+    ).toBe(true);
   });
 });

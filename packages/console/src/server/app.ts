@@ -28,7 +28,7 @@ import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
 import type { SourceInput, SourceKind } from "../sources/registry.js";
 import { plaintextSecrets } from "../store/secrets-audit.js";
 import { RunSource } from "../trajectories/store.js";
-import { sha256Hex, utf8Length } from "../util/encoding.js";
+import { utf8Length } from "../util/encoding.js";
 import { checkHost, checkOrigin, SECURITY_HEADERS } from "./security.js";
 
 type Env = { Variables: { principal: Principal } };
@@ -153,22 +153,26 @@ export function createApp(s: ConsoleServices): Hono<Env> {
    * `GET /api/v1/session`: whether this request is signed in, without a 401 (a signed-out page probing would log a
    * failed request in the browser). Credentials resolve exactly as for `/me`; anything that does not resolve,
    * including a bad bearer or a proxy header without proof, is `signed_in: false`. Host and Origin are checked as
-   * everywhere, and probes are limited per peer address.
+   * everywhere, and signed-out probes are limited per peer address.
    */
   const sessionProbes = new Map<string, number[]>();
   app.get("/api/v1/session", async (c) => {
     checkOrigin(c.req.raw.headers, s.origins);
-    const peer = remoteAddressOf(c.env) ?? "unknown";
-    const now = s.clock.now();
-    const recent = (sessionProbes.get(peer) ?? []).filter((t) => t > now - 60_000);
-    if (recent.length >= MAX_SESSION_PROBES_PER_MINUTE)
-      throw new ConsoleError("console.rate_limited", "Too many session checks. Wait a minute.");
-    sessionProbes.set(peer, [...recent, now]);
-    if (sessionProbes.size > 1000)
-      for (const [k, v] of sessionProbes) if (v.every((t) => t <= now - 60_000)) sessionProbes.delete(k);
     const principal = await s.auth
       .authenticate({ headers: c.req.raw.headers, remoteAddress: remoteAddressOf(c.env) })
       .catch(() => undefined);
+    // Only signed-out probes are limited, per peer address. Behind a proxy every user shares the proxy's address,
+    // so a signed-in user is never counted against it.
+    if (!principal) {
+      const peer = remoteAddressOf(c.env) ?? "unknown";
+      const now = s.clock.now();
+      const recent = (sessionProbes.get(peer) ?? []).filter((t) => t > now - 60_000);
+      if (recent.length >= MAX_SESSION_PROBES_PER_MINUTE)
+        throw new ConsoleError("console.rate_limited", "Too many session checks. Wait a minute.");
+      sessionProbes.set(peer, [...recent, now]);
+      if (sessionProbes.size > 1000)
+        for (const [k, v] of sessionProbes) if (v.every((t) => t <= now - 60_000)) sessionProbes.delete(k);
+    }
     return c.json(
       principal
         ? { signed_in: true, auth_mode: s.auth.mode, me: meBody(principal) }
@@ -512,10 +516,9 @@ export function createApp(s: ConsoleServices): Hono<Env> {
             ...base,
             ...(text !== undefined ? { text } : { data_b64: dataB64! }),
           });
-          // Input text never enters receipts: only a digest and a byte count (DESIGN 8.1).
-          const raw = text ?? dataB64!;
+          // Input never enters receipts, not even as a digest: a digest of a few keystrokes is easy to reverse, so a
+          // password typed into a terminal would leak. Only the byte count is kept (DESIGN 8.1).
           extra = {
-            input_digest: `sha256:${await sha256Hex(raw)}`,
             input_bytes: text !== undefined ? utf8Length(text) : Math.floor((dataB64!.length * 3) / 4),
           };
         } else if (action === "resize") {
@@ -853,10 +856,12 @@ const WEB_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+/** Files at the root of the built web UI (`packages/web/public` plus index.html), served or 404, never the SPA. */
+const WEB_ROOT_FILES = new Set(["index.html", "favicon.svg", "theme-boot.js", "robots.txt", "manifest.webmanifest"]);
+
 /**
- * The built web UI (`dist/web`). Only extensionless routes fall back to `index.html` (the SPA's client routes). A
- * request for a file, anything under `/assets/` or any path whose last segment has an extension, that matches no file
- * is a plain 404: after a rebuild the old chunk names are gone, and answering them with HTML would break the page
+ * The built web UI (`dist/web`). Client routes fall back to `index.html`. A request for build output, anything
+ * under `/assets/` or one of the root files, that matches no file is a plain 404: after a rebuild the old chunk names are gone, and answering them with HTML would break the page
  * with a module error instead of letting a reload fetch the new ones. Hashed assets are immutable; `index.html` is
  * `no-cache`, so a reload always learns the current chunk names.
  */
@@ -876,7 +881,9 @@ function serveWeb(s: ConsoleServices, urlPath: string): Response {
   const segments = rel.split("/");
   // Dot segments (`.env`, `..`) are never routes and never served.
   if (segments.some((seg) => seg.startsWith("."))) return notFound();
-  const wantsFile = segments[0] === "assets" || path.extname(segments.at(-1) ?? "") !== "";
+  // Only build output can be a missing file: hashed chunks under /assets/ and the few files at the root. Every other
+  // path is a client route, dots and all (inbox keys look like `d.dmn_abc.apr_123`).
+  const wantsFile = segments[0] === "assets" || (segments.length === 1 && WEB_ROOT_FILES.has(rel));
   const file = path.join(root, rel);
   const inside = path.relative(root, file);
   const safe = !inside.startsWith("..") && !path.isAbsolute(inside);

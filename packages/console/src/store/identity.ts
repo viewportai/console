@@ -117,6 +117,47 @@ export function fileVault(home: string, box: SecretBox): IdentityVault {
 }
 
 /** One OS keychain entry through the optional `@napi-rs/keyring`, or undefined when there is no keychain. */
+/**
+ * One keychain entry, telling "no keychain on this system" apart from "a keychain that failed" (locked over SSH,
+ * Secret Service not running). `absent`: the optional module is not installed or has no backend here.
+ * `unavailable`: it is installed but reading failed, so the entry may exist and must not be assumed missing.
+ */
+export type KeychainProbe =
+  | { state: "absent" }
+  | { state: "unavailable"; cause: unknown }
+  | { state: "ok"; entry: KeyringEntry; value: string | null };
+
+export async function probeKeychain(
+  service: string,
+  account: string,
+  open: (service: string, account: string) => Promise<KeyringEntry | undefined> = rawKeychainEntry,
+): Promise<KeychainProbe> {
+  let entry: KeyringEntry | undefined;
+  try {
+    entry = await open(service, account);
+  } catch {
+    return { state: "absent" };
+  }
+  if (!entry) return { state: "absent" };
+  try {
+    return { state: "ok", entry, value: (await entry.getPassword()) ?? null };
+  } catch (cause) {
+    return { state: "unavailable", cause };
+  }
+}
+
+/** The keychain entry object without reading it (undefined when the module is not installed). */
+export async function rawKeychainEntry(service: string, account: string): Promise<KeyringEntry | undefined> {
+  try {
+    const keyring = (await import("@napi-rs/keyring")) as unknown as {
+      AsyncEntry: new (service: string, account: string) => KeyringEntry;
+    };
+    return new keyring.AsyncEntry(service, account);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function keychainEntry(service: string, account: string): Promise<KeyringEntry | undefined> {
   try {
     const keyring = (await import("@napi-rs/keyring")) as unknown as {
@@ -171,7 +212,14 @@ export async function keychainVault(
     kind: "keychain",
     async load() {
       const text = await entry.getPassword();
-      return text ? (JSON.parse(text) as IdentityRecord) : undefined;
+      if (!text) return undefined;
+      try {
+        return JSON.parse(text) as IdentityRecord;
+      } catch (cause) {
+        throw new ConsoleError("console.identity_invalid", "Console's identity in the OS keychain is not valid JSON.", {
+          cause,
+        });
+      }
     },
     async create(r) {
       if (!(await entry.getPassword())) await entry.setPassword(JSON.stringify(r));

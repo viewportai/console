@@ -32,9 +32,9 @@ afterEach(() => {
 describe("database", () => {
   it("migrates once and runs transactions", () => {
     const db = Database.open(":memory:");
-    expect(db.version).toBe(1);
+    expect(db.version).toBe(2);
     db.migrate();
-    expect(db.version).toBe(1);
+    expect(db.version).toBe(2);
     db.tx(() => db.run("INSERT INTO meta (key, value) VALUES (?, ?)", "a", "1"));
     expect(() =>
       db.tx(() => {
@@ -198,5 +198,33 @@ describe("identity", () => {
     expect((await loadOrCreateIdentity(vault)).peerId).toBe(rotated.peerId);
     fs.writeFileSync(file, JSON.stringify({ v: 1, public_key_b64: "x", private_key_b64: "y" }), { mode: 0o600 });
     await expect(loadOrCreateIdentity(vault)).rejects.toThrow(/invalid/);
+  });
+});
+
+describe("migration 2 (retention by Console's clock)", () => {
+  it("upgrades a version 1 database and keeps its ended sessions countable", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { MIGRATIONS } = await import("../src/store/migrations.js");
+    const fsMod = await import("node:fs");
+    const osMod = await import("node:os");
+    const pathMod = await import("node:path");
+    const dir = fsMod.mkdtempSync(pathMod.join(osMod.homedir(), ".vpc-mig-"));
+    const file = pathMod.join(dir, "console.db");
+    try {
+      const raw = new DatabaseSync(file);
+      raw.exec(MIGRATIONS[0]!);
+      raw.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
+      raw.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (1, 'then')");
+      raw.exec(
+        "INSERT INTO sessions (daemon_id, session_id, info, last_seq, status, tenant, created_at, ended_at, updated_at) VALUES ('d', 's', '{}', 1, 'exited', NULL, 'x', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')",
+      );
+      raw.close();
+      const db = Database.open(file);
+      expect(db.version).toBe(2);
+      expect(db.get("SELECT ended_seen_at FROM sessions")).toEqual({ ended_seen_at: "2026-01-02T00:00:00.000Z" });
+      db.close();
+    } finally {
+      fsMod.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

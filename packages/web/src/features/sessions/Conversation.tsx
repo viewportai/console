@@ -24,7 +24,8 @@ import { inboxQuery } from "../../lib/queries";
 import { formatDuration, formatTime } from "../../lib/time";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
-import { type ConversationRow, formatCost, formatTokens, truncationFor } from "./model";
+import { personLabel } from "../inbox/model";
+import { type ConversationRow, formatCost, formatTokens, hasConversation, truncationFor } from "./model";
 
 /** The structured view of a session (DESIGN 5.3 Conversation), styled after the landing's run illustration. */
 export function Conversation({
@@ -34,6 +35,7 @@ export function Conversation({
   daemonId,
   control,
   lineEnding,
+  onTerminal,
 }: {
   rows: ConversationRow[];
   loading: boolean;
@@ -42,6 +44,8 @@ export function Conversation({
   control: boolean;
   /** A command session: input is a line for the program (`\n` on a pipe, `\r` on a pty). Agents take text. */
   lineEnding?: "\n" | "\r";
+  /** Switch the session page to its Terminal tab. */
+  onTerminal?: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -70,6 +74,24 @@ export function Conversation({
               <Skeleton className="h-4 w-2/3" />
               <Skeleton className="h-4 w-1/3" />
             </li>
+          ) : lineEnding && !hasConversation(rows) ? (
+            <>
+              {/* A command session's lifecycle rows (started, exited) stay; the rest is in the terminal. */}
+              {rows.map((row) => (
+                <Row key={row.key} row={row} daemonId={daemonId} />
+              ))}
+              <li className="py-10 text-center text-sm text-muted" data-testid="conversation-command">
+                Command sessions have no conversation. See{" "}
+                <button
+                  type="button"
+                  className="font-medium text-ink underline underline-offset-4"
+                  onClick={() => onTerminal?.()}
+                >
+                  Terminal
+                </button>{" "}
+                for output.
+              </li>
+            </>
           ) : rows.length === 0 ? (
             <li className="py-10 text-center text-sm text-muted">
               No structured events yet.{" "}
@@ -310,7 +332,7 @@ function Row({ row, daemonId }: { row: ConversationRow; daemonId: string }) {
           detail={
             d ? (
               <>
-                {approved ? "approved" : "denied"} by <Visible text={d.resolved_by} />
+                <DecidedBy daemonId={daemonId} approvalId={row.approval_id} decision={d} approved={approved} />
                 {d.actor && (
                   <>
                     {" "}
@@ -488,6 +510,39 @@ function InputBar({
       </form>
       {error ? <ErrorState error={error} className="mx-auto mt-2 max-w-[920px]" /> : null}
     </div>
+  );
+}
+
+/**
+ * Who decided an approval and why, in the Inbox's words ("Approved by you: reason"): the inbox item's person and
+ * reason when Console has it, else the daemon's `resolved_by` (a peer id reads as this Console).
+ */
+function DecidedBy({
+  daemonId,
+  approvalId,
+  decision,
+  approved,
+}: {
+  daemonId: string;
+  approvalId: string;
+  decision: { resolved_by: string; reason?: string };
+  approved: boolean;
+}) {
+  const { client, me } = useApp();
+  const queries = useQueryClient();
+  const inbox = useQuery(inboxQuery(client, queries));
+  const item = inbox.data?.find((i) => i.approval_id === approvalId && i.source.id === daemonId);
+  const who = item?.decision?.person ?? item?.decision?.by ?? decision.resolved_by;
+  const reason = item?.decision?.reason ?? decision.reason;
+  return (
+    <span data-testid="decided-by">
+      {approved ? "Approved" : "Denied"} by <Visible text={personLabel(who, me.by)} />
+      {reason ? (
+        <>
+          : <Visible text={reason} />
+        </>
+      ) : null}
+    </span>
   );
 }
 

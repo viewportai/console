@@ -24,8 +24,18 @@ describe("retention", () => {
     await using tc = await createTestConsole({ config: { retention: { sessions_days: 30, inbox_days: 90 } } });
     const { sessions, db } = tc.app.services;
     const now = tc.clock.now();
-    sessions.apply("vpd_a", session("ses_00000000000000000000000old", iso(now - 31 * DAY)));
-    sessions.apply("vpd_a", session("ses_00000000000000000000000new", iso(now - 29 * DAY)));
+    // Retention counts from when Console first saw a session ended, by its own clock: these two ended long ago by
+    // the daemon's clock, but Console saw "old" end 31 days ago and "new" end 29 days ago.
+    sessions.apply("vpd_a", session("ses_00000000000000000000000old", iso(now - 400 * DAY)));
+    db.run(
+      "UPDATE sessions SET ended_seen_at = ? WHERE session_id = 'ses_00000000000000000000000old'",
+      iso(now - 31 * DAY),
+    );
+    sessions.apply("vpd_a", session("ses_00000000000000000000000new", iso(now - 400 * DAY)));
+    db.run(
+      "UPDATE sessions SET ended_seen_at = ? WHERE session_id = 'ses_00000000000000000000000new'",
+      iso(now - 29 * DAY),
+    );
     sessions.apply("vpd_a", session("ses_000000000000000000000000run", undefined));
     db.run(
       "INSERT INTO events (daemon_id, session_id, seq, at, type, body, bytes) VALUES ('vpd_a', 'ses_00000000000000000000000old', 1, ?, 'output', '{}', 2)",
@@ -58,6 +68,11 @@ describe("retention", () => {
       "ses_00000000000000000000000new",
     ]);
     expect(left("SELECT session_id AS k FROM events")).toEqual([]);
+    // The daemon still lists the pruned session; Console does not take it back.
+    expect(sessions.apply("vpd_a", session("ses_00000000000000000000000old", iso(now - 400 * DAY)))).toBe(false);
+    expect(left("SELECT session_id AS k FROM sessions WHERE session_id = 'ses_00000000000000000000000old'")).toEqual(
+      [],
+    );
     expect(left("SELECT key AS k FROM inbox ORDER BY k")).toEqual(["open", "recent"]);
     expect(left("SELECT id AS k FROM outbox")).toEqual([]);
   });

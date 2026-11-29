@@ -43,3 +43,51 @@ describe("who decided an inbox item", () => {
     expect(decided.decision).toMatchObject({ answer: "deny", person: "console:token:bot", reason: "Not today" });
   });
 });
+
+describe("a decision names a Console person only when that person's answer decided it", () => {
+  it("names nobody when the answer was never delivered, or when someone else decided", async () => {
+    await using tc = await createTestConsole();
+    const { gate, source_id } = await tc.gate({ policy: { rules: { r: { ask: "refund" } } } } as never);
+    await gate.authorize({ tool: "refund", args: { amount: 9 }, call_id: "c1" }, { wait: false } as never);
+    const item = await until(() => tc.inbox.items()[0]);
+    const target = (await tc.app.services.sources.hitl(source_id))!;
+    // The gate cannot be reached: Console's answer is queued, not delivered.
+    tc.dropNext(new URL(target.reply_url!).origin);
+    const bot = await tc.token("bot", ["read", "approve"]);
+    await bot.inbox.answer(item.key, { answer: "approve", digest: item.digest, reason: "fine" }).catch(() => {});
+    const decide = (by: string) =>
+      tc.app.services.inbox.decideHitl(source_id, {
+        approval_id: item.approval_id,
+        status: "approved",
+        decided_by: by,
+        decided_at: new Date(tc.clock.now()).toISOString(),
+      } as never);
+    decide("console:token:bot");
+    expect(tc.inbox.items().find((i) => i.key === item.key)?.decision?.person).toBeUndefined();
+    decide("slack:U1");
+    const after = tc.inbox.items().find((i) => i.key === item.key)?.decision;
+    expect(after?.by).toBe("slack:U1");
+    expect(after?.person).toBeUndefined();
+  });
+});
+
+describe("a decision by console:A", () => {
+  it("never names B, even when B's answer is the one delivered", async () => {
+    await using tc = await createTestConsole();
+    const { gate, source_id } = await tc.gate({ policy: { rules: { r: { ask: "refund" } } } } as never);
+    await gate.authorize({ tool: "refund", args: { amount: 9 }, call_id: "c9" }, { wait: false } as never);
+    const item = await until(() => tc.inbox.items()[0]);
+    const bot = await tc.token("bot", ["read", "approve"]);
+    await bot.inbox.answer(item.key, { answer: "approve", digest: item.digest });
+    await until(() => tc.inbox.items().find((i) => i.key === item.key)?.decision);
+    tc.app.services.inbox.decideHitl(source_id, {
+      approval_id: item.approval_id,
+      status: "approved",
+      decided_by: "console:someone-else",
+      decided_at: new Date(tc.clock.now()).toISOString(),
+    } as never);
+    const decision = tc.inbox.items().find((i) => i.key === item.key)?.decision;
+    expect(decision?.by).toBe("console:someone-else");
+    expect(decision?.person).toBeUndefined();
+  });
+});

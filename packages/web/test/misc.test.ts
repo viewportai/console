@@ -1,3 +1,4 @@
+import type { Receipt } from "@viewportai/console/client";
 import { ConsoleApiError } from "@viewportai/console/client";
 import { describe, expect, it } from "vitest";
 import { connectionInfo } from "../src/components/status";
@@ -284,5 +285,66 @@ describe("small displays", () => {
   it("reports constructable stylesheets as unavailable in jsdom, and installs nothing", () => {
     expect(cspSafeStyleElementsSupported()).toBe(false);
     expect(installCspSafeStyleElements()).toBe(false);
+  });
+});
+
+describe("operator input receipts in the browser", () => {
+  const input = (seq: number, at: string, session = "s1", by = "console:local", bytes = 1) =>
+    ({
+      id: `r${seq}`,
+      seq,
+      at,
+      kind: "operator_action",
+      action: "session_input",
+      session_id: session,
+      by,
+      input_bytes: bytes,
+      prev_digest: null,
+      entry_digest: `d${seq}`,
+    }) as Receipt;
+  const other = (seq: number) =>
+    ({
+      id: `o${seq}`,
+      seq,
+      at: "2026-11-28T10:41:40Z",
+      kind: "approval_decided",
+      prev_digest: null,
+      entry_digest: "x",
+    }) as Receipt;
+
+  it("folds consecutive inputs by one principal to one session into a row, keeping every entry", async () => {
+    const { groupInputs, flattenRows } = await import("../src/features/receipts/model");
+    const list = [
+      input(5, "2026-11-28T10:41:31Z", "s1", "console:local", 3),
+      input(4, "2026-11-28T10:41:10Z"),
+      input(3, "2026-11-28T10:41:02Z"),
+      input(2, "2026-11-28T10:41:01Z", "s2"),
+      other(1),
+      input(0, "2026-11-28T10:40:00Z", "s2", "console:dana"),
+    ];
+    const rows = groupInputs(list);
+    expect(rows.map((r) => r.kind)).toEqual(["inputs", "entry", "entry", "entry"]);
+    const run = rows[0] as Extract<(typeof rows)[number], { kind: "inputs" }>;
+    expect(run.entries.map((e) => e.seq)).toEqual([5, 4, 3]);
+    expect(run.bytes).toBe(5);
+    expect([run.first_at, run.last_at]).toEqual(["2026-11-28T10:41:02Z", "2026-11-28T10:41:31Z"]);
+    expect(flattenRows(rows, new Set())).toHaveLength(4);
+    const open = flattenRows(rows, new Set([run.key]));
+    expect(open).toHaveLength(7);
+    expect(open.slice(1, 4).every((r) => r.kind === "entry" && r.nested)).toBe(true);
+  });
+});
+
+describe("long paths in headers", () => {
+  it("are shortened in the middle, keeping the start and the last segments", async () => {
+    const { middleTruncate } = await import("../src/lib/visible");
+    expect(middleTruncate("/tmp/a", 56)).toBe("/tmp/a");
+    const long = "/Users/someone/projects/viewportai/console/packages/web/src/features/sessions";
+    const short = middleTruncate(long, 40);
+    expect([...short]).toHaveLength(40);
+    expect(short.startsWith("/Users/someone")).toBe(true);
+    expect(short.endsWith("features/sessions")).toBe(true);
+    expect(short).toContain("…");
+    expect(middleTruncate("😀".repeat(30), 11)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
 });

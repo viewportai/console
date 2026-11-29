@@ -167,13 +167,26 @@ export function writePrivateFile(file: string, content: string): void {
 
 /** Read a private file, refusing one other users can read or one owned by someone else (as ssh does). */
 export function readPrivateFile(file: string): string | undefined {
-  let stat: fs.Stats;
+  // One descriptor for the checks and the read (no check-then-read race), opened without following a symlink, and
+  // without blocking, so a FIFO planted at the path is rejected by fstat instead of hanging the server.
+  let fd: number;
   try {
-    stat = fs.statSync(file);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "ELOOP") throw new ConsoleError("console.home_invalid", `${file} is a symbolic link; refusing it.`);
     throw cause;
   }
+  try {
+    return readOpened(file, fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readOpened(file: string, fd: number): string {
+  const stat = fs.fstatSync(fd);
   if (!stat.isFile()) throw new ConsoleError("console.home_invalid", `${file} is not a regular file.`);
   if (process.platform !== "win32") {
     if (process.getuid && stat.uid !== process.getuid())
@@ -184,5 +197,5 @@ export function readPrivateFile(file: string): string | undefined {
         `${file} is accessible by other users (mode ${(stat.mode & 0o777).toString(8)}); run chmod 600 on it.`,
       );
   }
-  return fs.readFileSync(file, "utf8");
+  return fs.readFileSync(fd, "utf8");
 }

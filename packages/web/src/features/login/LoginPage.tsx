@@ -24,7 +24,8 @@ export function LoginPage() {
   const [pasted, setPasted] = useState("");
   const started = useRef(false);
 
-  const go = () => void navigate({ to: next?.startsWith("/") && !next.startsWith("//") ? next : "/", replace: true });
+  const go = () =>
+    void navigate({ to: next?.startsWith("/") && !next.startsWith("//") ? next : "/inbox", replace: true });
 
   const exchange = async (token: string) => {
     setState({ step: "exchanging" });

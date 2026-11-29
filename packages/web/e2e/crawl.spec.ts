@@ -229,6 +229,9 @@ test("sessions: list, search and filters, the real command session, controls", a
   await expect(page.getByTestId("timeline-empty")).toContainText("no structured events");
   await page.getByTestId("timeline-empty").getByRole("button", { name: "Terminal" }).click();
   await expect(page.getByRole("tab", { name: /^Terminal/ })).toHaveAttribute("aria-selected", "true");
+  // Ended, with an exit row: the Conversation still says where a command's output is.
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await expect(page.getByTestId("conversation-command")).toContainText("Command sessions have no conversation");
   await w.clean("real command");
 
   // Controls on fresh live sessions (so a repeated run finds them live): export, message, interrupt, stop.

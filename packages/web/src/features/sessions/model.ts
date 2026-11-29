@@ -320,3 +320,31 @@ export function forTerminal(stream: unknown, data: string | Uint8Array): string 
   }
   return out;
 }
+
+/** The `terminal` flag this browser sent when it started a session, per session id (until the page reloads). */
+const startedWithTerminal = new Map<string, boolean>();
+export function rememberTerminal(sessionId: string, terminal: boolean): void {
+  startedWithTerminal.set(sessionId, terminal);
+}
+
+/**
+ * Whether a session runs on a pty, before or after it writes anything: a `terminal` field on the session when the
+ * daemon reports one, else the kind of output it wrote (pty vs stdout/stderr), else the flag this browser sent at
+ * start. Unknown is a pipe: `\n` still ends a line on a pty, while `\r` into a pipe would not, and resizing starts
+ * as soon as pty output shows.
+ */
+export function isPtySession(input: {
+  session: { id: string; terminal?: unknown } | undefined;
+  outputStreams: readonly string[];
+}): boolean {
+  if (typeof input.session?.terminal === "boolean") return input.session.terminal;
+  if (input.outputStreams.includes("pty")) return true;
+  if (input.outputStreams.some((s) => s === "stdout" || s === "stderr")) return false;
+  const started = input.session ? startedWithTerminal.get(input.session.id) : undefined;
+  return started ?? false;
+}
+
+/** Rows that only mark a session's lifecycle (status changes, the exit), not anything said or done in it. */
+export function hasConversation(rows: readonly ConversationRow[]): boolean {
+  return rows.some((r) => r.kind !== "status" && r.kind !== "exit");
+}

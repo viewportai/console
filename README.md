@@ -5,8 +5,6 @@
 A self-hosted control plane for the agents you run on your own machines and servers. One inbox for every approval
 they ask for, plus live sessions, eval runs and receipts you can verify.
 
-![The Console inbox: approvals from two daemons and a HITL gate, one selected with its args, digest and session context](docs/assets/inbox.webp)
-
 ## What it does
 
 An agent asks before it acts; the ask lands in Console's inbox; a person (or a scoped token) answers; the agent
@@ -80,23 +78,24 @@ channel, or by writing Viewport Evals results it reads.
 
 ## Install
 
-Not yet on npm or PyPI; the first release is planned for December 2026. Until then, install from source.
+Packages are not on npm/PyPI yet; install from source:
 
-You need Node 22.13 or later for `node:sqlite` (`.nvmrc` names the version we use; on an older Node the CLI stops
-and says so), pnpm through corepack, and [uv](https://docs.astral.sh/uv/) for the Python example.
+You need Node 22.18 or later (`.nvmrc` names the version we use), pnpm through corepack, and
+[uv](https://docs.astral.sh/uv/) for the Python example. Console itself runs on Node 22.13 or later (the
+`node:sqlite` floor; an older Node stops and says so), but building it from source needs 22.18 or later, which the
+build tools require.
 
 Console builds against its sibling packages from source. **The sibling repos (core, hitl, evals, daemon-ci) are
-private until the first release, when they become public alongside Console, so building from source currently
-needs read access to them.** Check out these side by side, each at the commit Console is tested with (the same pins
+private for now, so building from source currently needs read access to them.** Check out these side by side, each at the commit Console is tested with (the same pins
 as CI):
 
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
 | `core/` | viewportai/core | `f8e4f07cec9e` |
-| `hitl/` | viewportai/hitl | `a5bad6c1da60` |
-| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `2a0ecd011978` |
-| `evals/` | viewportai/evals | `03e22920737e` (the web UI links `evals/viewer`) |
+| `hitl/` | viewportai/hitl | `0ca6bef8043f` |
+| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `2d5e209ab1bf` |
+| `evals/` | viewportai/evals | `0553de7ed996` (the web UI links `evals/viewer`) |
 
 To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
 lines in `.github/workflows/ci.yml` together.
@@ -107,9 +106,9 @@ Clone them into one folder, then build each sibling first (`.github/workflows/ci
 mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
 git clone git@github.com:viewportai/core.git && git -C core checkout f8e4f07cec9e
-git clone git@github.com:viewportai/hitl.git && git -C hitl checkout a5bad6c1da60
-git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 2a0ecd011978
-git clone git@github.com:viewportai/evals.git && git -C evals checkout 03e22920737e
+git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 0ca6bef8043f
+git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 2d5e209ab1bf
+git clone git@github.com:viewportai/evals.git && git -C evals checkout 0553de7ed996
 
 (cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
 (cd hitl && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
@@ -121,13 +120,10 @@ cd console && make setup && make build
 pnpm prints "Ignored build scripts" and "Failed to create bin" warnings during these installs; they are expected and
 harmless.
 
-Once published, this will be `npx @viewportai/console` for the server and `npm install @viewportai/console` for the
-library and client.
-
 ## Getting started in 5 minutes
 
-No API keys anywhere. Until they are published, run the CLIs through aliases. The daemon is the 0.32.0 checkout
-from Install; npm's `viewport-daemon` 0.31.0 is an earlier daemon with a different CLI.
+No API keys anywhere. Run the CLIs from the source builds through aliases. The daemon commands come from the daemon
+built in Install; npm's `viewport-daemon` 0.31.0 is an earlier daemon with a different CLI.
 
 From `console/`, after the build above:
 
@@ -159,8 +155,7 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
 2. TypeScript: run the approval round trip above, against a real daemon running a scripted agent.
 
    ```bash
-   node examples/ts/answer-daemon-approval/main.ts        # Node 22.18+
-   node --experimental-strip-types examples/ts/answer-daemon-approval/main.ts   # Node 22.13 to 22.17
+   node examples/ts/answer-daemon-approval/main.ts
    ```
 
 3. Python: run the gated refund above. It starts its own Console on a free port, registers the gate as a HITL
@@ -196,6 +191,26 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
 `make examples` runs every example, TypeScript and Python. It takes about 5 minutes on a first run, while uv sets up
 the Python environment, and much less after that.
 
+## What it looks like
+
+Captured from the real software by [packages/web/scripts/capture-visuals.mjs](packages/web/scripts/capture-visuals.mjs):
+a paired daemon, a Python HITL gate and an Evals results directory, nothing mocked.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-inbox-dark.png">
+  <img src="docs/assets/console-inbox-light.png" alt="The Console inbox: a refund of 900 from a Python HITL gate waits for a person, with the policy reason, the args with the card number masked, and Deny and Approve">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-session-dark.png">
+  <img src="docs/assets/console-session-light.png" alt="A live terminal session on the paired daemon build-box: zsh in a demo project, ls and node --test, four tests passing">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-eval-case-dark.png">
+  <img src="docs/assets/console-eval-case-light.png" alt="An eval case drill-down: the agent refunds the same order twice; the timeline shows each tool call, the world change it made and the failed invariant one refund per order">
+</picture>
+
 ## Use cases
 
 - **Approve a risky tool call from anywhere.** A coding agent wants to run `npm publish`; you approve it from the
@@ -210,8 +225,6 @@ the Python environment, and much less after that.
   directory. [examples/ts/browse-eval-run](examples/ts/browse-eval-run/main.ts)
 - **Prove the history was not edited.** One changed byte in a receipt log is found at the entry it broke.
   [examples/ts/verify-receipts](examples/ts/verify-receipts/main.ts)
-
-![Pairing confirmation: the daemon's fingerprint is compared in groups of four before Pair is enabled](docs/assets/pair-confirmation.webp)
 
 ## How it fits with Viewport
 
@@ -232,7 +245,6 @@ receipt chain it shows. Each package also works without it.
 ## Docs
 
 - [docs/](docs/index.mdx) in this repo: quickstart, concepts, guides, and the CLI, HTTP API and config reference.
-  They go live at [docs.getviewport.com](https://docs.getviewport.com) with the first release.
 - [DESIGN.md](DESIGN.md): how Console works and why.
 - Security model: [docs/concepts/security.mdx](docs/concepts/security.mdx). Console's boundary is the OS account it
   runs as; read it before exposing Console beyond loopback. The 0.32.0 daemon runs its agents in an OS sandbox

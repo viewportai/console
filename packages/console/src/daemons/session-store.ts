@@ -36,12 +36,18 @@ export class SessionStore {
    * page never undoes a newer push (wire 3.6; on a tie the later copy wins). Returns whether it was applied.
    */
   apply(daemonId: string, info: SessionInfo): boolean {
+    // A session retention removed stays removed: the daemon still lists it, Console does not take it back.
+    if (this.db.get("SELECT 1 AS x FROM pruned_sessions WHERE daemon_id = ? AND session_id = ?", daemonId, info.id))
+      return false;
+    const now = this.now();
     const result = this.db.run(
-      `INSERT INTO sessions (daemon_id, session_id, info, last_seq, status, tenant, created_at, ended_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO sessions (daemon_id, session_id, info, last_seq, status, tenant, created_at, ended_at, updated_at, ended_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (daemon_id, session_id) DO UPDATE SET info = excluded.info, last_seq = excluded.last_seq,
          status = excluded.status, tenant = excluded.tenant, ended_at = excluded.ended_at,
-         updated_at = excluded.updated_at
+         updated_at = excluded.updated_at,
+         ended_seen_at = CASE WHEN excluded.ended_seen_at IS NULL THEN NULL
+           ELSE COALESCE(sessions.ended_seen_at, excluded.ended_seen_at) END
        WHERE excluded.last_seq >= sessions.last_seq`,
       daemonId,
       info.id,
@@ -51,7 +57,8 @@ export class SessionStore {
       info.tenant ?? null,
       info.created_at,
       info.ended_at ?? null,
-      this.now(),
+      now,
+      info.ended_at ? now : null,
     );
     return result.changes > 0;
   }
@@ -122,15 +129,28 @@ export class SessionStore {
 
   forgetDaemon(daemonId: string): void {
     this.db.run("DELETE FROM sessions WHERE daemon_id = ?", daemonId);
+    this.db.run("DELETE FROM pruned_sessions WHERE daemon_id = ?", daemonId);
   }
 
-  /** Retention (DESIGN 3.3): sessions ended more than `days` ago. Returns the removed keys. */
+  /**
+   * Retention (DESIGN 3.3): sessions Console first saw ended before `beforeIso`, by Console's own clock (a daemon's
+   * clock or a late `ended_at` decides nothing). Each removed session leaves a tombstone. Returns the removed keys.
+   */
   prune(beforeIso: string): { daemon_id: string; session_id: string }[] {
     const rows = this.db.all<{ daemon_id: string; session_id: string }>(
-      "SELECT daemon_id, session_id FROM sessions WHERE ended_at IS NOT NULL AND ended_at < ?",
+      "SELECT daemon_id, session_id FROM sessions WHERE ended_seen_at IS NOT NULL AND ended_seen_at < ?",
       beforeIso,
     );
-    this.db.run("DELETE FROM sessions WHERE ended_at IS NOT NULL AND ended_at < ?", beforeIso);
+    this.db.tx(() => {
+      for (const r of rows)
+        this.db.run(
+          "INSERT OR REPLACE INTO pruned_sessions (daemon_id, session_id, pruned_at) VALUES (?, ?, ?)",
+          r.daemon_id,
+          r.session_id,
+          this.now(),
+        );
+      this.db.run("DELETE FROM sessions WHERE ended_seen_at IS NOT NULL AND ended_seen_at < ?", beforeIso);
+    });
     return rows;
   }
 }

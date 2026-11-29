@@ -85,16 +85,22 @@ export function PairPage() {
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [trusted, setTrusted] = useState(false);
   const started = useRef(false);
+  const latest = useRef(0);
 
   const preview = async (raw: string) => {
     const full = `${window.location.origin}/pair#${raw}`;
+    // A new link (a hash change from whatever opened this tab) starts over: nothing ticked for the old one carries.
+    const request = ++latest.current;
+    setTrusted(false);
+    setCompare(false);
+    setChecked(new Set());
     setLink(full);
     setState({ step: "previewing" });
     try {
       const p = await client.daemons.preview(full);
-      setState({ step: "confirm", preview: p });
+      if (request === latest.current) setState({ step: "confirm", preview: p });
     } catch (error) {
-      setState({ step: "invalid", error });
+      if (request === latest.current) setState({ step: "invalid", error });
     }
   };
 

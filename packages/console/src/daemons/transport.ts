@@ -128,6 +128,8 @@ export interface LocalDaemonAccess {
    * the daemon runs with Direct off, `undefined` when it could not be read.
    */
   directUrl?: string | null;
+  /** The daemon id `daemon.json` names, to check it belongs to the daemon that answers. */
+  daemonId?: string;
   hello(): Promise<ResultDataOf<"hello">>;
   offer(body: Omit<RequestBody<"pair.offer">, "type">): Promise<ResultDataOf<"pair.offer">>;
   close(): Promise<void>;

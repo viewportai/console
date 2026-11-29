@@ -57,3 +57,72 @@ describe("where a home keeps its keys", () => {
     }
   });
 });
+
+describe("moving keys out of an unreliable keychain", () => {
+  it("never creates a new identity while the keychain fails, never deletes keys that differ from the home's", async () => {
+    const root = fs.mkdtempSync(path.join(os.homedir(), ".vpc-vault2-"));
+    try {
+      const box = await secretBox(undefined);
+      const home = path.join(root, "try");
+      fs.mkdirSync(home, { mode: 0o700 });
+      const store = new Map<string, string>();
+      let up = true;
+      const open = async (service: string, account: string): Promise<KeyringEntry> => {
+        const key = `${service}|${account}`;
+        return {
+          getPassword: async () => {
+            if (!up) throw new Error("keychain locked");
+            return store.get(key) ?? null;
+          },
+          setPassword: async (v) => void store.set(key, v),
+          deletePassword: async () => store.delete(key),
+        };
+      };
+      // An older Console left identity A and a review key in the keychain for this non-default home.
+      const a = await loadOrCreateIdentity(
+        await chooseVault(home, Database.open(":memory:"), box, { keychain: open, defaultHome: home }),
+      );
+      store.set(`viewport-console-review|${home}`, "review-a");
+
+      // Keychain locked: no identity file yet, so Console refuses instead of creating identity B.
+      up = false;
+      await expect(
+        chooseVault(home, Database.open(":memory:"), box, { keychain: open, defaultHome: "/elsewhere" }),
+      ).rejects.toMatchObject({
+        code: "console.identity_invalid",
+        details: { keychain: "unavailable" },
+      });
+      expect(fs.existsSync(path.join(home, "identity.json"))).toBe(false);
+
+      // Keychain back: A moves home, then (and only then) leaves the keychain.
+      up = true;
+      const db = Database.open(":memory:");
+      const vault = await chooseVault(home, db, box, { keychain: open, defaultHome: "/elsewhere" });
+      expect((await loadOrCreateIdentity(vault)).peerId).toBe(a.peerId);
+      expect([...store.keys()]).toEqual([]);
+
+      // A different identity in the keychain than on file: keep both, fail loudly.
+      const other = path.join(root, "other");
+      fs.mkdirSync(other, { mode: 0o700 });
+      const b = await loadOrCreateIdentity(
+        await chooseVault(other, Database.open(":memory:"), box, { keychain: async () => undefined }),
+      );
+      store.set(`viewport-console|${other}`, JSON.stringify({ v: 1, public_key_b64: "AAAA", private_key_b64: "BBBB" }));
+      await expect(
+        chooseVault(other, Database.open(":memory:"), box, { keychain: open, defaultHome: "/elsewhere" }),
+      ).rejects.toMatchObject({
+        details: { conflict: "identity" },
+      });
+      expect(store.has(`viewport-console|${other}`)).toBe(true);
+      expect(
+        (
+          await loadOrCreateIdentity(
+            await chooseVault(other, Database.open(":memory:"), box, { keychain: async () => undefined }),
+          )
+        ).peerId,
+      ).toBe(b.peerId);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

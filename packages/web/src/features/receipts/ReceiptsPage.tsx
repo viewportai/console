@@ -38,7 +38,17 @@ import { RECEIPT_RANGES } from "../../router";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/cn";
 import { personLabel } from "../inbox/model";
-import { chainOf, filterReceipts, hashedFields, lifecycles, resultOf, toJsonl, toolOf } from "./model";
+import {
+  chainOf,
+  filterReceipts,
+  flattenRows,
+  groupInputs,
+  hashedFields,
+  lifecycles,
+  resultOf,
+  toJsonl,
+  toolOf,
+} from "./model";
 
 const KINDS = [
   "decision",
@@ -479,8 +489,10 @@ function EntryTable({ list, sourceId }: { list: Receipt[]; sourceId: string }) {
   const { me } = useApp();
   const parent = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const rows = useMemo(() => flattenRows(groupInputs(list), expanded), [list, expanded]);
   const virtual = useVirtualizer({
-    count: list.length,
+    count: rows.length,
     getScrollElement: () => parent.current,
     estimateSize: () => 40,
     overscan: 16,
@@ -504,14 +516,58 @@ function EntryTable({ list, sourceId }: { list: Receipt[]; sourceId: string }) {
       </div>
       <div className="relative" style={{ height: virtual.getTotalSize() }}>
         {virtual.getVirtualItems().map((v) => {
-          const r = list[v.index]!;
+          const row = rows[v.index]!;
+          if (row.kind === "inputs") {
+            const open = expanded.has(row.key);
+            const seqs = row.entries.map((e) => e.seq);
+            return (
+              <button
+                type="button"
+                key={row.key}
+                aria-expanded={open}
+                data-testid="input-run"
+                className={cn(
+                  "absolute left-0 top-0 grid h-10 w-full items-center gap-3 border-b border-border px-4 text-left text-[12.5px] hover:bg-surface-2/50 md:px-6",
+                  cols,
+                )}
+                style={{ transform: `translateY(${v.start}px)` }}
+                onClick={() =>
+                  setExpanded((s) => {
+                    const n = new Set(s);
+                    if (n.has(row.key)) n.delete(row.key);
+                    else n.add(row.key);
+                    return n;
+                  })
+                }
+              >
+                <span className="font-mono tabular-nums text-muted">
+                  {Math.min(...seqs)}–{Math.max(...seqs)}
+                </span>
+                <span className="hidden font-mono text-muted md:block">{formatTime(row.first_at)}</span>
+                <span className="col-span-1 truncate md:col-span-3">
+                  <span className="font-mono">session_input</span>{" "}
+                  <span className="text-muted">
+                    {row.entries.length} inputs · {row.bytes} bytes · {formatTime(row.first_at)}–
+                    {formatTime(row.last_at)}
+                  </span>
+                </span>
+                <span className="hidden truncate font-mono text-muted md:block" title={row.by}>
+                  <Visible text={personLabel(row.by, me.by)} />
+                </span>
+                <span className="truncate text-right text-muted md:text-left">{open ? "Hide" : "Show all"}</span>
+              </button>
+            );
+          }
+          const r = row.receipt;
           const chain = chainOf(r);
           return (
             <button
               type="button"
               key={`${chain}:${r.seq}:${r.id}`}
+              data-nested={row.nested ? "" : undefined}
               className={cn(
                 "absolute left-0 top-0 grid h-10 w-full items-center gap-3 border-b border-border px-4 text-left text-[12.5px] hover:bg-surface-2/50 md:px-6",
+                row.nested && "bg-surface-2/30 pl-8 md:pl-10",
                 cols,
               )}
               style={{ transform: `translateY(${v.start}px)` }}

@@ -399,11 +399,17 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
     io.out(`Viewport Console  ${listening.url}`);
     if (flags.pair && app.services.config.auto_pair) {
       try {
-        const paired = await app.daemons.pairLocal();
-        io.out(
-          `Paired this machine's daemon  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}`,
-        );
-        io.out("Undo: viewport-console daemons rm <id>, or run with --no-pair.");
+        const paired = await app.daemons.pairLocal({ keep: true });
+        if (paired.kept)
+          io.out(
+            `This machine's daemon is paired  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}  since ${paired.daemon.paired_at}`,
+          );
+        else {
+          io.out(
+            `Paired this machine's daemon  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}`,
+          );
+          io.out("Undo: viewport-console daemons rm <id>, or run with --no-pair.");
+        }
         for (const warning of paired.warnings) io.err(`warning: ${warning}`);
       } catch (error) {
         if (!isConsoleError(error, "console.not_found"))

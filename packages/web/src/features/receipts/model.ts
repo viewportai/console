@@ -101,3 +101,68 @@ export function hashedFields(r: Receipt): Record<string, unknown> {
 export const chainOf = (r: Receipt): string | null => (typeof r.tenant === "string" ? r.tenant : null);
 
 export const toJsonl = (list: readonly Receipt[]) => `${list.map((r) => JSON.stringify(r)).join("\n")}\n`;
+
+/** A run of operator input receipts for one session by one principal, folded into one row. */
+export interface InputRun {
+  kind: "inputs";
+  key: string;
+  session_id: string;
+  by: string;
+  entries: Receipt[];
+  bytes: number;
+  first_at: string;
+  last_at: string;
+}
+export type EntryRow = { kind: "entry"; receipt: Receipt } | InputRun;
+
+const isInput = (r: Receipt) =>
+  r.kind === "operator_action" && r.action === "session_input" && typeof r.session_id === "string";
+
+/**
+ * Interactive typing writes one `session_input` receipt per input request. Consecutive ones for the same session
+ * and principal read as one row ("42 inputs · 70 bytes"); every entry stays in the list, shown when expanded, and
+ * in exports, which take the receipts themselves.
+ */
+export function groupInputs(list: readonly Receipt[]): EntryRow[] {
+  const rows: EntryRow[] = [];
+  for (const r of list) {
+    const last = rows[rows.length - 1];
+    if (isInput(r) && last?.kind === "inputs" && last.session_id === r.session_id && last.by === String(r.by ?? "")) {
+      last.entries.push(r);
+      last.bytes += Number(r.input_bytes ?? 0);
+      if (r.at < last.first_at) last.first_at = r.at;
+      if (r.at > last.last_at) last.last_at = r.at;
+      continue;
+    }
+    if (isInput(r))
+      rows.push({
+        kind: "inputs",
+        key: `inputs:${r.id}`,
+        session_id: String(r.session_id),
+        by: String(r.by ?? ""),
+        entries: [r],
+        bytes: Number(r.input_bytes ?? 0),
+        first_at: r.at,
+        last_at: r.at,
+      });
+    else rows.push({ kind: "entry", receipt: r });
+  }
+  // A single input is just an entry.
+  return rows.map((row) =>
+    row.kind === "inputs" && row.entries.length === 1 ? { kind: "entry", receipt: row.entries[0]! } : row,
+  );
+}
+
+/** The rows to draw: a group's entries follow it only while it is expanded. */
+export function flattenRows(
+  rows: readonly EntryRow[],
+  expanded: ReadonlySet<string>,
+): ({ kind: "entry"; receipt: Receipt; nested?: boolean } | InputRun)[] {
+  const out: ({ kind: "entry"; receipt: Receipt; nested?: boolean } | InputRun)[] = [];
+  for (const row of rows) {
+    out.push(row);
+    if (row.kind === "inputs" && expanded.has(row.key))
+      for (const receipt of row.entries) out.push({ kind: "entry", receipt, nested: true });
+  }
+  return out;
+}

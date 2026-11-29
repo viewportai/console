@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { commandRunner, createSupervisor } from "@viewportai/daemon";
 import { serve } from "@viewportai/daemon/server";
 import { describe, expect, it } from "vitest";
@@ -41,12 +44,18 @@ describe("daemon refusals", () => {
     expect(new ConsoleError("console.daemon_offline", "x").status).toBe(503);
   });
 
-  it("returns the daemon's own refusal for a session in /Users under child isolation, never a 502", async () => {
-    const supervisor = createSupervisor({ runners: [commandRunner()] });
+  it("returns the daemon's own refusal for a session whose cwd contains the daemon's home, never a 2xx or 502", async () => {
+    // Host-independent: the cwd is the parent of the daemon's own (temporary) home, which isolation refuses on any OS.
+    const root = fs.mkdtempSync(path.join(os.homedir(), ".vpd-iso-"));
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { mode: 0o700 });
+    const supervisor = createSupervisor({ home, runners: [commandRunner()] });
     const daemon = await serve(supervisor, { socket: false, direct: { host: "127.0.0.1", port: 0 }, name: "iso" });
     const app = await createConsole({ home: false, env: {}, identityVault: memoryVault(), webRoot: false });
     try {
       const { daemon: paired } = await app.daemons.pair((await daemon.pair({ directUrl: daemon.directUrl! })).link);
+      const view = app.services.hub.view(app.services.registry.get(paired.daemon_id)!);
+      const runner = view.runners.find((r) => r.name === "command");
       const { token } = await app.tokens.create("ops", ["read", "control"]);
       const res = await app.fetch(
         new Request(`http://127.0.0.1:7071/api/v1/daemons/${paired.daemon_id}/sessions`, {
@@ -56,21 +65,33 @@ describe("daemon refusals", () => {
             runner: "command",
             command: "echo",
             args: ["hi"],
-            cwd: "/Users",
+            cwd: root,
             terminal: false,
             idempotency_key: "iso-1",
           }),
         }),
       );
-      const body = (await res.json()) as { code: string; message: string; details: { daemon: { message: string } } };
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(res.status).toBeLessThan(500);
-      expect(body.code).toMatch(/^daemon\./);
+      const body = (await res.json()) as {
+        code: string;
+        message: string;
+        details: { cwd?: string; daemon: { message: string } };
+      };
+      expect(view.child_isolation).toBe("home");
+      if (runner?.available === false) {
+        // No working sandbox on this host (Linux without bubblewrap, say): the daemon fails closed.
+        expect(res.status).toBe(422);
+        expect(body.code).toBe("daemon.runner_unavailable");
+      } else {
+        expect(res.status).toBe(400);
+        expect(body.code).toBe("daemon.invalid_request");
+        expect(body.details.cwd).toBe(root);
+      }
       expect(body.message).toBe(body.details.daemon.message);
     } finally {
       await app.close();
       await daemon.close();
       await supervisor.close();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

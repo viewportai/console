@@ -23,7 +23,7 @@ describe("serving the built web UI", () => {
       expect(chunk.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
       expect(chunk.headers.get("content-type")).toMatch(/javascript/);
 
-      for (const missing of ["/assets/SessionPage-CxF9_Cf-.js", "/assets/gone", "/app.js", "/styles.css", "/x/y.map"]) {
+      for (const missing of ["/assets/SessionPage-CxF9_Cf-.js", "/assets/gone", "/assets/x/y.map", "/theme-boot.js"]) {
         const res = await get(missing);
         expect(res.status, missing).toBe(404);
         expect(res.headers.get("content-type"), missing).toMatch(/^text\/plain/);
@@ -31,7 +31,16 @@ describe("serving the built web UI", () => {
         expect(res.headers.get("cache-control"), missing).toBe("no-store");
       }
 
-      for (const route of ["/", "/sessions/x/y", "/inbox"]) {
+      // Client routes, including ids with dots: inbox keys, run ids, evals paths.
+      for (const route of [
+        "/",
+        "/sessions/x/y",
+        "/inbox",
+        "/inbox/d.x.y",
+        "/inbox/h.src.apr.b64",
+        "/runs/hsrc_1/run.2026.json",
+        "/evals/src_1/runs/evr_1/cases/refund.v2",
+      ]) {
         const res = await get(route);
         expect(res.status, route).toBe(200);
         expect(res.headers.get("content-type"), route).toMatch(/^text\/html/);

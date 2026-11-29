@@ -95,3 +95,27 @@ describe("GET /api/v1/session", () => {
     expect(await probe("not.a.jwt")).toEqual({ signed_in: false, auth_mode: "cloudflare-access" });
   });
 });
+
+describe("the session probe's limit", () => {
+  it("limits signed-out probes per peer, never signed-in users behind one proxy address", async () => {
+    await using tc = await createTestConsole({
+      auth: "header",
+      proxySecret: "s".repeat(32),
+      config: {
+        auth: {
+          mode: "header",
+          header: { identity_header: "x-forwarded-email", trusted_proxies: ["10.0.0.0/8"], secret_env: "X" },
+        },
+        users: { "dana@example.com": "viewer", "sam@example.com": "viewer" },
+      },
+    });
+    const probe = (headers: Record<string, string>) =>
+      tc.app.fetch(new Request(`${TEST_CONSOLE_URL}/api/v1/session`, { headers }), { remoteAddress: "10.0.0.1" });
+    const as = (email: string) => ({ "x-viewport-proxy-secret": "s".repeat(32), "x-forwarded-email": email });
+    for (let i = 0; i < 150; i++)
+      expect((await probe(as(i % 2 ? "dana@example.com" : "sam@example.com"))).status).toBe(200);
+    for (let i = 0; i < 120; i++) expect((await probe({})).status).toBe(200);
+    expect((await probe({})).status).toBe(429);
+    expect((await probe(as("dana@example.com"))).status).toBe(200);
+  });
+});

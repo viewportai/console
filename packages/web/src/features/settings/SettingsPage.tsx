@@ -672,12 +672,15 @@ function Tokens() {
                   <td className="font-mono text-[12.5px]" data-label="Name">
                     {t.name}
                   </td>
-                  <td className="space-x-1" data-label="Scopes">
-                    {t.scopes.map((s) => (
-                      <Pill key={s} tone={s === "approve" || s === "admin" ? "warn" : "muted"}>
-                        {s}
-                      </Pill>
-                    ))}
+                  <td data-label="Scopes">
+                    {/* One chip per scope, with a gap that survives the stacked phone layout. */}
+                    <ul className="flex flex-wrap gap-1" aria-label={`Scopes of ${t.name}`} data-testid="token-scopes">
+                      {t.scopes.map((s) => (
+                        <li key={s}>
+                          <Pill tone={s === "approve" || s === "admin" ? "warn" : "muted"}>{s}</Pill>
+                        </li>
+                      ))}
+                    </ul>
                   </td>
                   <td className="font-mono text-[12px] text-muted" data-label="Tenants">
                     {t.tenants ? t.tenants.join(", ") : "all"}

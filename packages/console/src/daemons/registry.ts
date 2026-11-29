@@ -119,7 +119,15 @@ export class DaemonRegistry {
     patch: Partial<
       Pick<
         DaemonRecord,
-        "label" | "last_target" | "last_seen_at" | "protocol" | "version" | "child_isolation" | "send_actor" | "name"
+        | "label"
+        | "last_target"
+        | "last_seen_at"
+        | "protocol"
+        | "version"
+        | "child_isolation"
+        | "send_actor"
+        | "name"
+        | "direct_url"
       >
     >,
   ): DaemonRecord | undefined {
@@ -128,7 +136,7 @@ export class DaemonRegistry {
     const next = { ...current, ...patch };
     this.db.run(
       `UPDATE daemons SET label = ?, last_target = ?, last_seen_at = ?, protocol = ?, version = ?, child_isolation = ?,
-         send_actor = ?, name = ? WHERE daemon_id = ?`,
+         send_actor = ?, name = ?, direct_url = ? WHERE daemon_id = ?`,
       next.label,
       next.last_target,
       next.last_seen_at,
@@ -137,6 +145,7 @@ export class DaemonRegistry {
       next.child_isolation,
       next.send_actor ? 1 : 0,
       next.name,
+      next.direct_url,
       daemonId,
     );
     return next;

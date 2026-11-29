@@ -13,10 +13,12 @@ cite its sections (`DESIGN 4.2`). A change of behavior updates the section it to
 
 ## Setup
 
-Requirements: Node 22.13 or newer (`node:sqlite`; `.nvmrc` names the version we use), pnpm through corepack, and
-[uv](https://docs.astral.sh/uv/) for the Python example.
+Requirements: Node 22.18 or later (`.nvmrc` names the version we use), pnpm through corepack, and
+[uv](https://docs.astral.sh/uv/) for the Python example. Console runs on 22.13 or later (the `node:sqlite` floor, which
+`engines` and the CLI check enforce, and CI tests), but building from source needs 22.18 or later, which the build
+tools (tsup) require.
 
-Until the sibling packages are published, Console builds against their checkouts side by side. The README's
+Console builds against its sibling packages' checkouts side by side. The README's
 [Install](README.md#install) section lists the layout and the build commands; `.github/workflows/ci.yml` runs the
 same steps. Then:
 
@@ -48,7 +50,7 @@ it fails when the design tokens and base components vendored in `packages/web/sr
 To run one example by hand after `make build`:
 
 ```sh
-node examples/ts/answer-daemon-approval/main.ts           # Node 22.18+; add --experimental-strip-types on 22.13 to 22.17
+node examples/ts/answer-daemon-approval/main.ts
 uv run --project examples/python python examples/python/gate-in-console/main.py
 node scripts/run-examples.mjs relay                       # only the examples whose name contains "relay"
 ```

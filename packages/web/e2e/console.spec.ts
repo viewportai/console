@@ -19,7 +19,8 @@ test("signs in with a one-time link: the token leaves the URL and lives in local
   const w = await watchPage(page);
   const { url } = await control<{ url: string }>("/link");
   await page.goto(url);
-  await expect(page).toHaveURL(/\/(inbox|sessions)$/);
+  // No `next` was captured: sign-in lands on the Inbox, the hub.
+  await expect(page).toHaveURL(/\/inbox$/);
   expect(page.url()).not.toContain("#");
   expect(await page.evaluate(() => localStorage.getItem("viewport.console.session"))).toMatch(/^vcs_/);
   expect(await context.cookies()).toEqual([]);
@@ -66,10 +67,26 @@ test("sessions are live: a new session appears without a reload", async ({ page 
   await w.assertClean();
 });
 
+test("a notification link to /inbox/<key> opens that item, on reload too", async ({ page }) => {
+  const file = `src/e2e-reload-${Date.now()}.ts`;
+  await control(`/agent?file=${encodeURIComponent(file)}`);
+  await signIn(page, "/inbox");
+  await openRow(page, file);
+  await expect(page).toHaveURL(/\/inbox\/[^/?]+/);
+  const itemUrl = page.url();
+  // Keys contain dots and colons; the server serves the app for them, never a 404.
+  expect(decodeURIComponent(new URL(itemUrl).pathname)).toMatch(/\./);
+  const response = await page.goto(itemUrl);
+  expect(response?.status()).toBe(200);
+  await expect(page.getByTestId("inbox-detail")).toContainText(file);
+  await page.reload();
+  await expect(page.getByTestId("inbox-detail")).toContainText(file);
+});
+
 test("answers a daemon approval from the inbox with the keyboard, and the receipt records it", async ({ page }) => {
   const w = await watchPage(page);
   const file = `src/e2e-answer-${Date.now()}.ts`;
-  await control(`/agent?file=${encodeURIComponent(file)}`);
+  const { session_id } = await control<{ session_id: string }>(`/agent?file=${encodeURIComponent(file)}`);
   await signIn(page, "/inbox");
   await openRow(page, file);
   const detail = page.getByTestId("inbox-detail");
@@ -87,6 +104,11 @@ test("answers a daemon approval from the inbox with the keyboard, and the receip
   await expect(page.getByTestId("canonical")).toContainText('"answer":"approve"');
   await page.goto("/receipts");
   await expect(page.getByTestId("chains")).toContainText("Verified");
+  // The session's conversation says who decided and why, as the Inbox does, never a peer id.
+  const { daemons } = await control<{ daemons: { laptop: string } }>("/state");
+  await page.goto(`/sessions/${daemons.laptop}/${session_id}?view=conversation`);
+  await expect(page.getByTestId("decided-by").first()).toHaveText("Approved by you: e2e approve");
+  await expect(page.getByTestId("conversation")).not.toContainText("peer:vpp_");
   await w.assertClean();
 });
 
@@ -219,6 +241,24 @@ test("a command session from the form: quoted words, a shell for &&, explicit te
   await w.assertClean();
 });
 
+test("the argv preview shows hidden and direction-changing characters, and sends them unchanged", async ({ page }) => {
+  await signIn(page, "/sessions/new");
+  await page.getByLabel("Daemon", { exact: true }).selectOption({ label: "workstation" });
+  await page.getByLabel("Runner").selectOption("command");
+  const { project_dir } = await control<{ project_dir: string }>("/state");
+  await page.getByLabel("Working directory on the daemon's machine").fill(project_dir);
+  await page.getByLabel("Command").fill("echo a\u202Eb\u200Bc");
+  const preview = page.getByTestId("argv-preview");
+  await expect(preview).not.toContainText("a\u202Eb\u200Bc");
+  await expect(preview.locator("[data-hidden-char]")).toHaveCount(2);
+  await expect(preview.locator("[data-hidden-char]").first()).toHaveAttribute("title", "Hidden character U+202E");
+  const [request] = await Promise.all([
+    page.waitForRequest((r) => r.method() === "POST" && /\/sessions$/.test(new URL(r.url()).pathname)),
+    page.getByRole("button", { name: "Start session" }).click(),
+  ]);
+  expect(request.postDataJSON()).toMatchObject({ command: "echo", args: ["a\u202Eb\u200Bc"] });
+});
+
 test("a refused start shows the daemon's message under the working directory and keeps the form", async ({ page }) => {
   await signIn(page, "/sessions/new");
   await page.getByLabel("Daemon", { exact: true }).selectOption({ label: "workstation" });
@@ -259,10 +299,18 @@ test("a pipe session takes typed lines: local echo, \\n on Enter, no resize, and
   expect(inputs).toHaveLength(1);
   expect(Buffer.from(JSON.parse(inputs[0]!.slice(6)).data_b64, "base64url").toString()).toBe("hello\n");
   await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await expect(page.getByTestId("conversation-command")).toContainText("Command sessions have no conversation");
   await page.getByLabel("Send input").fill("again");
   await page.getByRole("button", { name: "Send" }).click();
-  await page.getByRole("tab", { name: /^Terminal/ }).click();
+  await page.getByTestId("conversation-command").getByRole("button", { name: "Terminal" }).click();
   await expect(term).toContainText("got: again");
+  // Two inputs in a row to one session by one person: one row in Receipts, every entry there when expanded.
+  await page.goto("/receipts/console?kind=operator_action");
+  const run = page.getByTestId("input-run").first();
+  await expect(run).toContainText(/2 inputs · 12 bytes/);
+  await run.click();
+  await expect(run).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("[data-nested]")).toHaveCount(2);
   await w.assertClean();
 });
 
@@ -357,6 +405,25 @@ test("re-pairing a paired daemon asks before replacing and shows the lower role"
   await expect(page.getByTestId("pair-result")).toContainText("Paired", { timeout: 15_000 });
   await expect(page.getByTestId("role-change")).toContainText("The role changed from controller to viewer");
   await expect(page.getByTestId("pair-result")).toContainText("viewer");
+});
+
+test("a link swapped in by hash change starts over: nothing ticked for the first link enables Pair for the second", async ({
+  page,
+}) => {
+  const a = await control<{ fragment: string }>(`/offer?name=swap-a-${Date.now() % 100000}`);
+  const b = await control<{ fragment: string }>(`/offer?name=swap-b-${Date.now() % 100000}`);
+  await signIn(page);
+  await page.goto(`/pair#${a.fragment}`);
+  const confirm = page.getByTestId("pair-confirm");
+  await expect(confirm).toContainText("swap-a-");
+  await confirm.getByLabel(/The link came from this daemon's operator/).check();
+  await expect(page.getByRole("button", { name: "Pair", exact: true })).toBeEnabled();
+  await page.evaluate((f) => {
+    window.location.hash = f;
+  }, b.fragment);
+  await expect(confirm).toContainText("swap-b-");
+  await expect(confirm.getByLabel(/The link came from this daemon's operator/)).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Pair", exact: true })).toBeDisabled();
 });
 
 test("a used pair link explains itself", async ({ page }) => {
@@ -464,6 +531,9 @@ test.describe("phone width", () => {
       await expect(table).toBeVisible();
       const fits = await table.evaluate((t) => t.scrollWidth <= (t.parentElement?.clientWidth ?? 0) + 1);
       expect(fits, `${id} table fits at 390 px`).toBe(true);
+      if (id === "tokens")
+        // Each scope is its own chip, never run together.
+        await expect(table.getByTestId("token-scopes").first().getByRole("listitem").first()).toHaveText("read");
     }
     await page.goto("/sessions");
     await page.getByText("fix the build").filter({ visible: true }).first().click();

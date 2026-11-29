@@ -40,7 +40,7 @@ contract suite (`describeDaemonTransport` in `@viewportai/console/testing/vitest
 | Table | Holds | Kept |
 |---|---|---|
 | `daemons` | Pairings, relay tokens sealed | Until unpaired |
-| `sessions` | Latest `SessionInfo` per session, applied only when `last_seq` is not lower | 30 days after it ends |
+| `sessions` | Latest `SessionInfo` per session, applied only when `last_seq` is not lower | 30 days after Console saw it end (by its own clock); a pruned session is not taken back |
 | `events` | Cached session events by `(daemon, session, seq)`, plus which seqs are held | With the session; output capped at 50 MB per session |
 | `inbox`, `outbox` | Items, answers, exact bytes sent | 90 days after resolution |
 | `receipts` | Console's hash chains, one per tenant | Never deleted by Console |

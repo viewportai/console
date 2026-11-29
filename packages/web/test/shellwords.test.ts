@@ -62,3 +62,23 @@ describe("runner unavailability in a dropdown", () => {
     expect(shortReason("x".repeat(80))).toHaveLength(60);
   });
 });
+
+describe("which start refusals belong under the working directory", () => {
+  it("only those that carry details.cwd", async () => {
+    const { isCwdRefusal } = await import("../src/features/sessions/NewSessionPage");
+    const { ConsoleApiError } = await import("@viewportai/console/client");
+    expect(isCwdRefusal(new ConsoleApiError(400, "daemon.invalid_request", "x", { cwd: "/Users" }))).toBe(true);
+    expect(
+      isCwdRefusal(
+        new ConsoleApiError(400, "daemon.invalid_request", "x", {
+          daemon: { code: "c", message: "m", details: { cwd: "/" } },
+        }),
+      ),
+    ).toBe(true);
+    // A sandbox or isolation message without a cwd stays in the general alert.
+    expect(isCwdRefusal(new ConsoleApiError(422, "daemon.unavailable", "the sandbox is not installed", {}))).toBe(
+      false,
+    );
+    expect(isCwdRefusal(new Error("isolation"))).toBe(false);
+  });
+});

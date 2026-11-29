@@ -5,16 +5,17 @@ description: Run a daemon and Console from source, pair them, watch a session li
 
 ## Before you start
 
-- **Node 22.13 or later.** Console uses `node:sqlite`. On an older Node it stops at once with
-  `Console needs Node 22.13 or later for node:sqlite; you have 22.12.0`.
-- **From source until the first release.** Console is not on npm yet; the first release is planned for December
-  2026. Build it with the README's [Install](https://github.com/viewportai/console#install) steps; the commands below
-  run from that `console/` checkout.
-- **The daemon.** Console pairs with Viewport Daemon 0.32.0, the rebuild planned for the same release. The
-  `viewport-daemon` package on npm today is 0.31.0, an earlier daemon with a different CLI (it ships only `vpd`), so
-  use the 0.32.0 checkout from the same Install steps. Nothing below needs an API key.
+- **Node 22.18 or later.** Console runs on 22.13 or later (it uses `node:sqlite`, and an older Node stops at once
+  with `Console needs Node 22.13 or later for node:sqlite; you have 22.12.0`), but building it from source needs
+  22.18 or later, which the build tools require.
+- **From source.** Packages are not on npm/PyPI yet; install from source with the README's
+  [Install](https://github.com/viewportai/console#install) steps. The commands below run from that `console/`
+  checkout.
+- **The daemon.** The daemon commands come from the daemon built in the same Install steps. The `viewport-daemon`
+  package on npm is 0.31.0, an earlier daemon with a different CLI (it ships only `vpd`). Nothing below needs an API
+  key.
 
-Both CLIs run through aliases until they are published.
+Both CLIs run from the source builds through aliases.
 
 From `console/`, in the sibling layout from the Install steps:
 

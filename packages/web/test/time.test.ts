@@ -61,6 +61,9 @@ describe("durations and times", () => {
   it("says how long ago", () => {
     const now = Date.parse("2026-11-25T10:00:00Z");
     expect(relativeTime("2026-11-25T09:59:58Z", now)).toBe("just now");
+    // A decision stamped a moment after a stale `now`, or a little clock skew, is not "in the future".
+    expect(relativeTime("2026-11-25T10:00:03Z", now)).toBe("just now");
+    expect(relativeTime("2026-11-25T10:01:00Z", now)).toBe("in the future");
     expect(relativeTime("2026-11-25T09:59:00Z", now)).toBe("1m ago");
     expect(relativeTime("2026-11-25T07:00:00Z", now)).toBe("3h ago");
     expect(relativeTime("2026-11-25T10:00:10Z", now)).toBe("in the future");

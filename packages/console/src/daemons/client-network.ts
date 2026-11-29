@@ -344,7 +344,7 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
     },
 
     async local() {
-      const home = options.daemonHome ?? process.env.VIEWPORT_HOME ?? path.join(os.homedir(), ".viewport", "daemon");
+      const home = localDaemonHome(options.daemonHome);
       let token: string | undefined;
       try {
         token = readPrivateFile(path.join(home, "token"))?.trim();
@@ -353,20 +353,36 @@ export function clientNetwork(options: ClientNetworkOptions): DaemonNetwork {
       }
       if (!token) return undefined;
       const access = await localSocket(path.join(home, "daemon.sock"), token);
-      return access ? { ...access, directUrl: readDirectUrl(home) } : undefined;
+      if (!access) return undefined;
+      const state = readDaemonState(home);
+      return {
+        ...access,
+        ...(state.directUrl !== undefined ? { directUrl: state.directUrl } : {}),
+        ...(state.daemonId ? { daemonId: state.daemonId } : {}),
+      };
     },
   };
 }
 
-/** The daemon's Direct URL from `<home>/daemon.json`: a string, `null` (Direct off), or undefined (unreadable). */
-function readDirectUrl(home: string): string | null | undefined {
+/** The daemon home of the daemon running as this OS user: the option, else `VIEWPORT_HOME`, else ~/.viewport/daemon. */
+export const localDaemonHome = (option?: string): string =>
+  option ?? process.env.VIEWPORT_HOME ?? path.join(os.homedir(), ".viewport", "daemon");
+
+/**
+ * What `<home>/daemon.json` says: the Direct URL (a string, `null` for Direct off, undefined when unreadable) and
+ * the daemon id, so the caller can check the file belongs to the daemon that answers.
+ */
+export function readDaemonState(home: string): { directUrl?: string | null; daemonId?: string } {
   try {
     const text = readPrivateFile(path.join(home, "daemon.json"));
-    if (text === undefined) return undefined;
-    const state = JSON.parse(text) as { direct_url?: unknown };
-    return typeof state.direct_url === "string" || state.direct_url === null ? state.direct_url : undefined;
+    if (text === undefined) return {};
+    const state = JSON.parse(text) as { direct_url?: unknown; daemon_id?: unknown };
+    return {
+      ...(typeof state.direct_url === "string" || state.direct_url === null ? { directUrl: state.direct_url } : {}),
+      ...(typeof state.daemon_id === "string" ? { daemonId: state.daemon_id } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 

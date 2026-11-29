@@ -62,8 +62,9 @@ export function relativeTime(at: string | null | undefined, now = Date.now()): s
   const t = Date.parse(at);
   if (Number.isNaN(t)) return at;
   const diff = now - t;
+  // A few seconds either way (clock skew, a `now` from just before the answer arrived) is "just now".
+  if (Math.abs(diff) < 5_000) return "just now";
   if (diff < 0) return "in the future";
-  if (diff < 5_000) return "just now";
   if (diff < 60_000) return `${Math.floor(diff / 1000)}s ago`;
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;

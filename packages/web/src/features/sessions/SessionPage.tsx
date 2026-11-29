@@ -12,11 +12,12 @@ import { useLive } from "../../lib/live";
 import { daemonsQuery, qk, sessionQuery } from "../../lib/queries";
 import { importWithReload } from "../../lib/stale-build";
 import { relativeTime } from "../../lib/time";
+import { middleTruncate } from "../../lib/visible";
 import type { SessionViewName } from "../../router";
 import { Button } from "../../ui/button";
 import { Conversation } from "./Conversation";
 import { EventsView } from "./EventsView";
-import { foldConversation, formatCost, formatTokens, usageTotals } from "./model";
+import { foldConversation, formatCost, formatTokens, isPtySession, usageTotals } from "./model";
 import { SessionTimeline } from "./SessionTimeline";
 import { useSessionStream } from "./stream";
 
@@ -44,8 +45,10 @@ export default function SessionPage() {
   const session = detail.data?.session;
   const runner = daemon?.runners.find((r) => r.name === session?.runner);
   const hasOutput = stream.outputs.length > 0;
-  // A pty session writes `pty` output; a command started without a terminal writes stdout and stderr.
-  const ptySession = stream.outputs.some((r) => r.event.stream === "pty");
+  const ptySession = isPtySession({
+    session,
+    outputStreams: stream.outputs.map((r) => String(r.event.stream)),
+  });
   const inputSession =
     runner?.capabilities.structured_events === false ||
     (!runner && hasOutput && !stream.records.some((r) => r.event.type === "message"));
@@ -97,8 +100,12 @@ export default function SessionPage() {
           <>
             <SessionStatus session={session} />
             <Visible text={session.runner} className="font-mono text-[12.5px]" />
-            <span className="min-w-0 max-w-[320px] truncate font-mono text-[12.5px]" title={session.cwd}>
-              <Visible text={session.cwd} />
+            <span
+              className="min-w-0 max-w-[420px] font-mono text-[12.5px]"
+              title={session.cwd}
+              data-testid="session-cwd"
+            >
+              <Visible text={middleTruncate(session.cwd, 56)} />
             </span>
             {session.tenant && (
               <span className="font-mono text-[12.5px]">
@@ -139,7 +146,18 @@ export default function SessionPage() {
           <TabList className="flex-1 border-b-0">
             <Tab value="conversation">Conversation</Tab>
             <Tab value="terminal">
-              Terminal{hasOutput && <span className="dot !h-1.5 !w-1.5" data-tone="muted" aria-hidden="true" />}
+              Terminal
+              {hasOutput && isLiveSession(session.status) && (
+                // Only while the session runs: it is writing output there.
+                <span
+                  className="dot !h-1.5 !w-1.5"
+                  data-tone="muted"
+                  data-pulse
+                  role="img"
+                  aria-label="live output"
+                  title="Live output"
+                />
+              )}
             </Tab>
             <Tab value="timeline">Timeline</Tab>
             <Tab value="events">
@@ -166,6 +184,7 @@ export default function SessionPage() {
               daemonId={daemonId}
               control={control}
               lineEnding={inputSession ? (ptySession ? "\r" : "\n") : undefined}
+              onTerminal={() => void navigate({ search: (p) => ({ ...p, view: "terminal" }), replace: true })}
             />
           ) : view === "terminal" ? (
             <Suspense fallback={<div className="p-6 text-sm text-muted">Loading terminal</div>}>

@@ -49,9 +49,36 @@ export function burstRunner(name: string, n: number): Runner {
   };
 }
 
+/** A runner whose process runs in a PTY (`tty`) or over pipes, recorded as `SessionInfo.terminal` (wire 3.6). */
+export function terminalRunner(name: string, tty: boolean): Runner {
+  return {
+    name,
+    probe: async () => ({
+      name,
+      available: true,
+      capabilities: { terminal: true, approvals: false, structured_events: false, resume: false, updated_input: false },
+    }),
+    start: async () => {
+      let finish: (exit: { exitCode: number | null; signal: string | null }) => void = () => {};
+      const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve) => {
+        finish = resolve;
+      });
+      return {
+        terminal: tty,
+        input: async () => {},
+        interrupt: async () => {},
+        stop: async () => finish({ exitCode: null, signal: "SIGTERM" }),
+        exited,
+      };
+    },
+  };
+}
+
 /** The runners every contract test can start. */
 export const contractRunners = () => [
   burstRunner("burst", 10),
+  terminalRunner("pty", true),
+  terminalRunner("pipe", false),
   fakeRunner("chat", [say("hello"), waitForInput(), say("done"), exit(0)]),
   fakeRunner("gated", [callTool("Bash", { command: "ls" }, { approval: true }), exit(0)]),
   fakeRunner("big", [callTool("Write", { content: "x".repeat(20_000) }, { approval: true }), exit(0)]),
@@ -143,6 +170,22 @@ export function describeDaemonTransport(
       });
       await until(() => pushes.some((p) => p.type === "session.updated" && p.session.id === a.session.id));
       expect(a.session.tenant).toBe("acme");
+    });
+
+    it("carries SessionInfo.terminal: true for a PTY session, false for a pipe session, absent for an agent", async () => {
+      const { t } = await setup();
+      const pty = await start(t, "pty");
+      const pipe = await start(t, "pipe");
+      const chat = await start(t, "chat");
+      const info = async (id: string) =>
+        until(async () => {
+          const { sessions } = await t.request({ type: "sessions.list" });
+          const found = sessions.find((s: SessionInfo) => s.id === id);
+          return found && found.status !== "starting" ? found : undefined;
+        });
+      expect((await info(pty.session.id)).terminal).toBe(true);
+      expect((await info(pipe.session.id)).terminal).toBe(false);
+      expect((await info(chat.session.id)).terminal).toBeUndefined();
     });
 
     it("pages sessions.list newest first with more and before, and filters by tenant", async () => {

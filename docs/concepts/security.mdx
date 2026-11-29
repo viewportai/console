@@ -51,7 +51,7 @@ daemon's environment sets `VIEWPORT_CONSOLE_HOME`; a Console home anywhere else 
 | Phishing or SSRF through pair links | Admin-only pairing behind a confirmation with full fingerprints. Console never dials link-local, cloud metadata (including `100.100.100.200`, IPv4-mapped, IPv4-compatible, 6to4 and NAT64 forms) or `0.0.0.0/8` addresses. Residual risk: the check resolves the host, then the dialer resolves it again, so a DNS server that answers differently the second time (rebinding) can still steer the dial. Pairing is admin-only and shows the daemon's fingerprint before it completes |
 | Path traversal through sources | Admin-only registration, realpath confinement, allowlisted names, no dotfiles |
 | Tampering with history | Hash chains verify on every read. Anchors kept outside Console catch a full rewrite |
-| Secrets in logs and receipts | Silent logs. Receipts hold digests, never args or input. Obvious secrets are redacted before events are cached; a `redact` hook and `cache.output: false` go further |
+| Secrets in logs and receipts | Silent logs. Receipts hold digests of args (never the args) and only a byte count for session input. Obvious secrets are redacted before events are cached; a `redact` hook and `cache.output: false` go further |
 
 ## Fail closed
 

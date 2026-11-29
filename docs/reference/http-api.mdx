@@ -19,7 +19,7 @@ takes `tenant`, and tenant-scoped principals only ever see their tenants.
 | `POST /api/v1/logout` | | End this session |
 | `POST /api/v1/login/links` | admin | A new sign-in link: `{ url }` |
 | `GET /api/v1/me` | | Who you are: role, scopes, tenants, Console's fingerprint |
-| `GET /api/v1/session` | none | Never 401: `{ signed_in, auth_mode, me? }`, where `me` is exactly what `/api/v1/me` returns. A missing or bad credential (or a proxy header without proof) is `signed_in: false`. Host and Origin are checked; limited per peer address |
+| `GET /api/v1/session` | none | Never 401: `{ signed_in, auth_mode, me? }`, where `me` is exactly what `/api/v1/me` returns. A missing or bad credential (or a proxy header without proof) is `signed_in: false`. Host and Origin are checked; signed-out probes are limited per peer address |
 | `POST /api/v1/live/ticket` | | A single-use ticket, valid 30 s: `{ ticket }` |
 | `GET /api/v1/live?ticket=` (WebSocket) | the ticket | Topics `session`, `inbox`, `daemons` |
 

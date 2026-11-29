@@ -334,8 +334,9 @@ An admin registers a directory (`viewport-console sources add evals <dir>`); Con
 Every answer and every control action through Console appends `hitl/receipt/v1` entries, sealed and verified with
 `@viewportai/hitl`'s `ReceiptLog` over a SQLite store with compare-and-set on each chain's head, one chain per tenant.
 Kinds: `approval_response` (who answered what, with the args digest), `approval_decided` (who actually won),
-`operator_action` (session control, pairing, sources, roles, tokens, undelivered answers). Raw args and input never
-enter receipts, only digests and byte counts.
+`operator_action` (session control, pairing, sources, roles, tokens, undelivered answers). Raw args never enter
+receipts, only their digests. Session input is recorded as a byte count only, never a digest: a digest of a few
+keystrokes is easy to reverse, so a password typed into a terminal would leak.
 
 What a chain proves: it detects edited and reordered entries. It cannot detect a full rewrite by someone who
 controls Console's database, because the head lives there too; `viewport-console receipts anchor` prints the head
@@ -436,8 +437,8 @@ they name, so nothing shown can drift from what runs.
 ## 15. Sibling packages
 
 Console depends on `@viewportai/daemon` (client, protocol, testing), `@viewportai/hitl`, `@viewportai/core` and
-`@viewportai/evals-viewer`, and imports only their public exports. Until they are published they resolve from
-sibling checkouts pinned to exact commits (see the README).
+`@viewportai/evals-viewer`, and imports only their public exports. They resolve from sibling
+checkouts pinned to exact commits (see the README).
 
 ## 16. Testing
 

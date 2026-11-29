@@ -27,6 +27,8 @@ export interface PairResult {
   console_fingerprint: string[];
   /** Set when the local daemon reports `child_isolation: "none"` (section 11 row 1). */
   warnings: string[];
+  /** True when an existing, working pairing was kept instead of pairing again (`pairLocal({ keep: true })`). */
+  kept?: boolean;
 }
 
 const claimedCode = (error: unknown): string | undefined =>
@@ -40,6 +42,19 @@ const claimedCode = (error: unknown): string | undefined =>
  */
 /** The daemon's default Direct address, used for local pairing only when nothing better is known. */
 const DEFAULT_LOCAL_DIRECT = "ws://127.0.0.1:7070/v1/connect";
+
+/** `ws://0.0.0.0:7070` and `ws://[::]:7070` (listen on every interface) become the loopback address to dial. */
+export function loopbackFor(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.hostname === "0.0.0.0") u.hostname = "127.0.0.1";
+    else if (u.hostname === "[::]") u.hostname = "[::1]";
+    else return url;
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
 
 export function pairFailure(error: unknown): ConsoleError {
   const code = claimedCode(error);
@@ -277,7 +292,7 @@ export class Pairing {
   }
 
   /** Flow C (DESIGN 4.5): the daemon running as this OS user, over its local socket. */
-  async pairLocal(): Promise<PairResult> {
+  async pairLocal(options: { keep?: boolean } = {}): Promise<PairResult> {
     const local = await this.o.hub.network.local?.();
     if (!local)
       throw new ConsoleError(
@@ -286,15 +301,34 @@ export class Pairing {
       );
     try {
       const hello = await local.hello();
+      const isolationWarning =
+        hello.child_isolation === "none"
+          ? [
+              "This daemon reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key, and act as Console.",
+            ]
+          : [];
+      // On start (`keep`): a daemon already paired with this Console and answering keeps its pairing and paired_at.
+      // Only one that is not paired, or whose pairing no longer works, is paired again.
+      if (options.keep) {
+        const existing = this.o.registry.get(hello.daemon.id);
+        if (existing) {
+          if (!this.o.hub.isOnline(existing.daemon_id)) await this.o.hub.reconnect(existing.daemon_id).catch(() => {});
+          if (this.o.hub.isOnline(existing.daemon_id))
+            return { ...this.#result(existing, existing.daemon_id), warnings: isolationWarning, kept: true };
+        }
+      }
+      // A daemon.json written by another daemon (a stale file, a different daemon on the socket) says nothing here.
+      const recorded = local.daemonId && local.daemonId !== hello.daemon.id ? undefined : local.directUrl;
       // Where the daemon really listens: config first, then what the daemon recorded; the default only as a guess.
-      if (this.o.localDirectUrl === undefined && local.directUrl === null)
+      if (this.o.localDirectUrl === undefined && recorded === null)
         throw new ConsoleError(
           "console.pair_unreachable",
           "The daemon on this machine runs with Direct off, and local pairing redeems its link over Direct. Start the daemon with Direct on, or pair through a relay link (viewport-daemon pair).",
           { details: { reason: "direct_off" } },
         );
-      const directUrl = this.o.localDirectUrl ?? local.directUrl ?? DEFAULT_LOCAL_DIRECT;
-      const guessed = this.o.localDirectUrl === undefined && local.directUrl === undefined;
+      // A daemon listening on every interface (`--direct 0.0.0.0`) is reached on this machine over loopback.
+      const directUrl = loopbackFor(this.o.localDirectUrl ?? recorded ?? DEFAULT_LOCAL_DIRECT);
+      const guessed = this.o.localDirectUrl === undefined && recorded == null;
       let offer: { link: string };
       try {
         offer = await local.offer({
@@ -320,10 +354,7 @@ export class Pairing {
         result.warnings.push(
           `Could not read the daemon's Direct address (daemon.json in its home), so Console assumed ${DEFAULT_LOCAL_DIRECT}. Set daemon.local_direct_url in console.yaml if it listens elsewhere.`,
         );
-      if (hello.child_isolation === "none")
-        result.warnings.push(
-          "This daemon reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key, and act as Console.",
-        );
+      result.warnings.push(...isolationWarning);
       return result;
     } finally {
       await local.close();

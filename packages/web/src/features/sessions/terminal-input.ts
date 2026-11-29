@@ -92,17 +92,25 @@ export class PipeLineEditor {
   }
 }
 
-/** Keystrokes for a pty session, batched into one request per burst (paste, fast typing) instead of one per key. */
+/**
+ * Keystrokes for a pty session, batched into one request per burst (paste, typing) instead of one per key: plain
+ * characters wait up to 70 ms for company, while Enter, control keys and escape sequences (arrows, Ctrl-C) go at
+ * once with whatever is buffered, so nothing interactive feels late.
+ */
 export class InputBatcher {
   #buffer = "";
   #timer: ReturnType<typeof setTimeout> | undefined;
   constructor(
     private readonly flush: (data: string) => void,
-    private readonly delayMs = 25,
+    private readonly delayMs = 70,
   ) {}
 
   push(data: string): void {
     this.#buffer += data;
+    if (/[\u0000-\u001f\u007f]/.test(data)) {
+      this.drain();
+      return;
+    }
     this.#timer ??= setTimeout(() => this.drain(), this.delayMs);
   }
 

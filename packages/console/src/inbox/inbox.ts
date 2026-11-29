@@ -16,7 +16,7 @@ import type { RequestBody } from "../daemons/transport.js";
 import { ConsoleError, isConsoleError } from "../errors.js";
 import type { IdGenerator } from "../ids.js";
 import type { ConsoleChain } from "../receipts/chain.js";
-import { type Database, json, parseJson, type SqlValue } from "../store/db.js";
+import { type Database, json, parseJson, parseJsonOr, type SqlValue } from "../store/db.js";
 import type { ReviewKey } from "../store/review-key.js";
 import { Emitter } from "../util/emitter.js";
 import { toBase64Url, utf8 } from "../util/encoding.js";
@@ -860,17 +860,38 @@ export class Inbox {
    * Console user or token, `principal.by`) and the typed reason, so a decision recorded by the daemon as
    * `peer:<Console>` still says "approved by console:dana: Release checklist done".
    */
-  #person(itemKey: string, answer: "approve" | "deny"): { person: string; reason?: string } | undefined {
-    const rows = this.o.db.all<OutboxRow>("SELECT * FROM outbox WHERE item_key = ? ORDER BY created_at DESC", itemKey);
+  #person(
+    item: InboxItem,
+    decision: NonNullable<InboxItem["decision"]>,
+    delivered?: OutboxRow,
+  ): { person: string; reason?: string } | undefined {
+    // Only when Console's own answer decided it: the decider is Console's peer on that daemon, or a console: id.
+    const consolePeer =
+      item.source.kind === "daemon" ? `peer:${this.o.registry.get(item.source.id)?.peer_id ?? ""}` : undefined;
+    if (!(decision.by.startsWith("console:") || decision.by === consolePeer)) return undefined;
+    // And only an answer that was delivered and accepted: the row being finished now, or one finished before.
+    const rows = delivered
+      ? [delivered]
+      : this.o.db
+          .all<OutboxRow>(
+            "SELECT * FROM outbox WHERE item_key = ? AND state = 'done' ORDER BY created_at DESC",
+            item.key,
+          )
+          .filter((r) =>
+            ["decided", "accepted"].includes(parseJsonOr<{ outcome?: string }>(r.result, {}).outcome ?? ""),
+          );
     for (const row of rows) {
+      // A decision by `console:A` names A only: someone else's queued answer never takes the credit.
+      if (decision.by.startsWith("console:") && row.principal !== decision.by) continue;
       const sent = answerSent(row);
-      if (sent?.answer === answer) return { person: row.principal, ...(sent.reason ? { reason: sent.reason } : {}) };
+      if (sent?.answer === decision.answer)
+        return { person: row.principal, ...(sent.reason ? { reason: sent.reason } : {}) };
     }
     return undefined;
   }
 
-  #decide(item: InboxItem, decision: NonNullable<InboxItem["decision"]>): void {
-    item.decision = { ...decision, ...this.#person(item.key, decision.answer) };
+  #decide(item: InboxItem, decision: NonNullable<InboxItem["decision"]>, delivered?: OutboxRow): void {
+    item.decision = { ...decision, ...this.#person(item, decision, delivered) };
   }
 
   #row(id: string): OutboxRow | undefined {
@@ -984,11 +1005,15 @@ export class Inbox {
     try {
       const result = await this.o.hub.request(row.target, body);
       item.status = result.decision === "allow" ? "approved" : "denied";
-      this.#decide(item, {
-        answer: result.decision === "allow" ? "approve" : "deny",
-        by: result.resolved_by,
-        at: isoNow(this.o.clock),
-      });
+      this.#decide(
+        item,
+        {
+          answer: result.decision === "allow" ? "approve" : "deny",
+          by: result.resolved_by,
+          at: isoNow(this.o.clock),
+        },
+        row,
+      );
       item.answerable = false;
       delete item.delivery;
       this.#save(stored);
@@ -1113,11 +1138,15 @@ export class Inbox {
       if (approvalStatus !== "pending") {
         item.status = approvalStatus;
         item.answerable = false;
-        this.#decide(item, {
-          answer: approvalStatus === "approved" ? "approve" : "deny",
-          by: row.principal,
-          at: isoNow(this.o.clock),
-        });
+        this.#decide(
+          item,
+          {
+            answer: approvalStatus === "approved" ? "approve" : "deny",
+            by: row.principal,
+            at: isoNow(this.o.clock),
+          },
+          row,
+        );
       }
       this.#save(stored);
       this.#finish(row, approvalStatus === "pending" ? "accepted" : "decided");
