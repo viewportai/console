@@ -8,7 +8,11 @@ they ask for, plus live sessions, eval runs and receipts you can verify.
 This package is the server, the `viewport-console` CLI with its built web UI, the typed client
 (`@viewportai/console/client`) and test helpers (`@viewportai/console/testing`). It runs on Node 22.13 or later; building it from source needs 22.18 or later (the build tools require it).
 
-Packages are not on npm/PyPI yet; install from source: the steps, documentation, and examples in TypeScript and
-Python are in the [repository README](https://github.com/viewportai/console#readme).
+```sh
+npm install -g @viewportai/console @viewportai/daemon   # or: pnpm add -g ...
+viewport-console --help
+```
+
+Documentation, and examples in TypeScript and Python, are in the [repository README](https://github.com/viewportai/console#readme). To build from source, see [From source](https://github.com/viewportai/console#from-source).
 
 Apache-2.0

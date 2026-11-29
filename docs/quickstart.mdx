@@ -10,12 +10,11 @@ description: Run a daemon and Console from source, pair them, watch a session li
   22.18 or later, which the build tools require.
 - **corepack on Node 25 and later.** Node 25 and later don't include corepack: run `npm install -g corepack` first,
   or install pnpm directly. (The build tools accept Node 22.18+, 24.11+ and 26+, not 25.)
-- **From source.** Packages are not on npm/PyPI yet; install from source with the README's
-  [Install](https://github.com/viewportai/console#install) steps. The commands below run from that `console/`
-  checkout.
-- **The daemon.** The daemon commands come from the daemon built in the same Install steps. The `viewport-daemon`
-  package on npm is 0.31.0, an earlier daemon with a different CLI (it ships only `vpd`). Nothing below needs an API
-  key.
+- **From source.** To just use Console, run `npm install -g @viewportai/console @viewportai/daemon`. The commands below
+  run from a source checkout, built with the README's [From source](https://github.com/viewportai/console#from-source)
+  steps, from that `console/` checkout.
+- **The daemon.** The daemon commands come from `@viewportai/daemon` 0.32.0 or later, or from the daemon built in the
+  same steps. Earlier 0.31.x releases are a different daemon with a different CLI. Nothing below needs an API key.
 
 Both CLIs run from the source builds through aliases.
 

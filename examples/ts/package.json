@@ -6,7 +6,7 @@
   "dependencies": {
     "@viewportai/console": "workspace:*",
     "@viewportai/core": "^0.1.0",
-    "@viewportai/daemon": "^0.32.0-0",
+    "@viewportai/daemon": "^0.32.0",
     "@viewportai/hitl": "^0.1.0"
   }
 }

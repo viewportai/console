@@ -82,12 +82,22 @@ channel, or by writing Viewport Evals results it reads.
 
 ## Install
 
-Packages are not on npm/PyPI yet; install from source:
+Install Console, and the daemon it pairs with, from npm (Node 22.13 or later):
 
-You need Node 22.18 or later (`.nvmrc` names the version we use), pnpm through corepack, and
-[uv](https://docs.astral.sh/uv/) for the Python example. Console itself runs on Node 22.13 or later (the
-`node:sqlite` floor; an older Node stops and says so), but building it from source needs 22.18 or later, which the
-build tools require.
+```bash
+npm install -g @viewportai/console @viewportai/daemon    # viewport-console and viewport-daemon (pnpm add -g works too)
+viewport-console --help
+```
+
+Python apps reach Console through [Viewport HITL](https://github.com/viewportai/hitl)'s console channel
+(`pip install viewport-hitl`).
+
+### From source
+
+To run the examples below or work on Console itself, build from clones. You need Node 22.18 or later (`.nvmrc` names the
+version we use), pnpm through corepack, and [uv](https://docs.astral.sh/uv/) for the Python example. Console itself
+runs on Node 22.13 or later (the `node:sqlite` floor; an older Node stops and says so), but building it from source
+needs 22.18 or later, which the build tools require.
 Node 25 and later don't include corepack: run `npm install -g corepack` first, or install pnpm directly. (The
 build tools accept Node 22.18+, 24.11+ and 26+, not 25.)
 
@@ -128,8 +138,9 @@ harmless.
 
 ## Getting started in 5 minutes
 
-No API keys anywhere. Run the CLIs from the source builds through aliases. The daemon commands come from the daemon
-built in Install; npm's `viewport-daemon` 0.31.0 is an earlier daemon with a different CLI.
+No API keys anywhere. The steps below run from a source clone (see [From source](#from-source)), with the CLIs aliased to
+the source builds; if you installed from npm, use `viewport-console` and `viewport-daemon` directly. The daemon
+commands come from `@viewportai/daemon` 0.32.0 or later; earlier 0.31.x releases are a different daemon with a different CLI.
 
 From `console/`, after the build above:
 
@@ -307,7 +318,7 @@ shaped by what I learned leading an agent platform in production.
 
 ## Status
 
-v0.1, unreleased.
+v0.1, released as `@viewportai/console` 0.1.0 (preview).
 
 | Area | Status |
 |---|---|
