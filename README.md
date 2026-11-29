@@ -318,7 +318,7 @@ shaped by what I learned leading an agent platform in production.
 
 ## Status
 
-v0.1, released as `@viewportai/console` 0.1.0 (preview).
+v0.1.0 (preview), released 2026-11-29 on npm as `@viewportai/console`; see CHANGELOG and SECURITY.md for known limits.
 
 | Area | Status |
 |---|---|

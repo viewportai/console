@@ -3,9 +3,9 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows semantic versioning.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-11-29
 
-The first version of Viewport Console, released as a preview. Nothing is published yet.
+The first version of Viewport Console, released on npm as a preview.
 
 ### Added
 
