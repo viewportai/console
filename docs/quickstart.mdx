@@ -5,9 +5,11 @@ description: Run a daemon and Console from source, pair them, watch a session li
 
 ## Before you start
 
-- **Node 22.18 or later.** Console runs on 22.13 or later (it uses `node:sqlite`, and an older Node stops at once
+- **Node 22.13 or later to run Console, 22.18 or later to build it.** Console runs on 22.13 or later (it uses `node:sqlite`, and an older Node stops at once
   with `Console needs Node 22.13 or later for node:sqlite; you have 22.12.0`), but building it from source needs
   22.18 or later, which the build tools require.
+- **Do not put homes in a temp directory.** Console refuses a home under `/tmp` or `$TMPDIR` (`console.home_invalid`):
+  agents the daemon runs can write there. The `~/vpc-try` and `~/.viewport/vpd-try` homes below are fine.
 - **corepack on Node 25 and later.** Node 25 and later don't include corepack: run `npm install -g corepack` first,
   or install pnpm directly. (The build tools accept Node 22.18+, 24.11+ and 26+, not 25.)
 - **From source.** To just use Console, run `npm install -g @viewportai/console @viewportai/daemon`. The commands below

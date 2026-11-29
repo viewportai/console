@@ -7,6 +7,9 @@
 A self-hosted control plane for the agents you run on your own machines and servers. One inbox for every approval
 they ask for, plus live sessions, eval runs and receipts you can verify.
 
+**Requires Node 22.13 or later** (Console uses `node:sqlite`). On an older Node it stops at once and says so. Other Viewport
+packages run on older Node 22 releases; Console is the one with the higher floor.
+
 ## What it does
 
 An agent asks before it acts; the ask lands in Console's inbox; a person (or a scoped token) answers; the agent
@@ -89,6 +92,12 @@ npm install -g @viewportai/console @viewportai/daemon    # viewport-console and 
 viewport-console --help
 ```
 
+The commands are `viewport-console` and `viewport-daemon` (short alias `vpd`). Without installing:
+`npx -p @viewportai/console viewport-console --help` and `npx -p @viewportai/daemon viewport-daemon --help`.
+
+Console refuses a home inside a temp directory (`/tmp`, `$TMPDIR`) with `console.home_invalid`, because agents the daemon
+runs can write there. Use the default `~/.viewport/console` or a dedicated directory such as `~/vpc-try`.
+
 Python apps reach Console through [Viewport HITL](https://github.com/viewportai/hitl)'s console channel
 (`pip install viewport-hitl`).
 
@@ -135,6 +144,9 @@ cd console && make setup && make build
 
 pnpm prints "Ignored build scripts" and "Failed to create bin" warnings during these installs; they are expected and
 harmless.
+
+`examples/ts` depends on `@viewportai/console` with `workspace:*`, which links this checkout. To copy an example out of the
+repo, change that to `^0.1.0`.
 
 ## Getting started in 5 minutes
 
@@ -310,11 +322,6 @@ receipt chain it shows. Each package also works without it.
   runs as; read it before exposing Console beyond loopback. The 0.32.0 daemon runs its agents in an OS sandbox
   that keeps them out of Console's default home (`child_isolation: "home"`, failing closed where no sandbox works);
   Console flags any daemon that reports no isolation. To report a vulnerability, see [SECURITY.md](SECURITY.md).
-
-## Background
-
-I started Viewport in early 2026. These packages are the v0.1 rebuild: small, composable pieces for agents that act,
-shaped by what I learned leading an agent platform in production.
 
 ## Status
 
