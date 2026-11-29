@@ -21,6 +21,8 @@ export const SESSION_MAX_MS = 30 * 24 * 3_600_000;
 export const TICKET_TTL_MS = 30_000;
 /** `created_by` of the CLI's own token: written on the machine only, never reachable through the API. */
 export const LOCAL_CLI_CREATOR = "local:cli";
+/** What a capped sign-in link (the CLI token's, in a home local agents can read) signs in with. */
+export const LIMITED_SIGN_IN: readonly Scope[] = ["read", "control"];
 /** The user local mode signs in as. */
 export const LOCAL_USER = "local";
 
@@ -243,13 +245,14 @@ export class Auth {
   // ---- local sign-in (DESIGN 3.5, local mode) ----------------------------------------------------------------
 
   /** A 256-bit, single-use, 10 minute sign-in token. Only its hash is stored. */
-  async mintSignIn(): Promise<string> {
+  async mintSignIn(options: { scopes?: readonly Scope[] } = {}): Promise<string> {
     const token = randomSecret();
     this.db.run("DELETE FROM sign_in_tokens WHERE expires_at < ?", this.clock.now());
     this.db.run(
-      "INSERT INTO sign_in_tokens (hash, expires_at) VALUES (?, ?)",
+      "INSERT INTO sign_in_tokens (hash, expires_at, scopes) VALUES (?, ?, ?)",
       await sha256Hex(token),
       this.clock.now() + SIGN_IN_TTL_MS,
+      options.scopes ? JSON.stringify(options.scopes) : null,
     );
     return token;
   }
@@ -257,7 +260,10 @@ export class Auth {
   /** Exchange a sign-in token for a bearer session (`vcs_...`), once. */
   async exchange(signIn: string): Promise<{ session: string; user: UserRecord }> {
     const hash = await sha256Hex(signIn);
-    const row = this.db.get<{ expires_at: number }>("SELECT expires_at FROM sign_in_tokens WHERE hash = ?", hash);
+    const row = this.db.get<{ expires_at: number; scopes: string | null }>(
+      "SELECT expires_at, scopes FROM sign_in_tokens WHERE hash = ?",
+      hash,
+    );
     this.db.run("DELETE FROM sign_in_tokens WHERE hash = ?", hash);
     if (!row || row.expires_at < this.clock.now())
       throw new ConsoleError(
@@ -265,20 +271,22 @@ export class Auth {
         "This sign-in link is used or expired. Run `viewport-console open`.",
       );
     const user = this.user(LOCAL_USER) ?? this.upsertUser(LOCAL_USER, "admin", null, "local");
-    return { session: await this.createSession(user.id), user };
+    const scopes = row.scopes === null ? undefined : parseJsonOr<Scope[]>(row.scopes, []);
+    return { session: await this.createSession(user.id, scopes ? { scopes } : {}), user };
   }
 
   /** A bearer session for an existing user (local sign-in, and `createTestConsole().as()`). */
-  async createSession(userId: string): Promise<string> {
+  async createSession(userId: string, options: { scopes?: readonly Scope[] } = {}): Promise<string> {
     if (!this.user(userId)) throw new ConsoleError("console.not_found", `No user ${userId}.`);
     const session = `vcs_${randomSecret()}`;
     const now = this.#now();
     this.db.run(
-      "INSERT INTO auth_sessions (hash, user_id, created_at, last_used_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO auth_sessions (hash, user_id, created_at, last_used_at, scopes) VALUES (?, ?, ?, ?, ?)",
       await sha256Hex(session),
       userId,
       now,
       now,
+      options.scopes ? JSON.stringify(options.scopes) : null,
     );
     return session;
   }
@@ -340,8 +348,8 @@ export class Auth {
       return row.created_by === LOCAL_CLI_CREATOR ? { ...principal, localCli: true } : principal;
     }
     if (secret.startsWith("vcs_")) {
-      const row = this.db.get<{ user_id: string; last_used_at: string; created_at: string }>(
-        "SELECT user_id, last_used_at, created_at FROM auth_sessions WHERE hash = ?",
+      const row = this.db.get<{ user_id: string; last_used_at: string; created_at: string; scopes: string | null }>(
+        "SELECT user_id, last_used_at, created_at, scopes FROM auth_sessions WHERE hash = ?",
         hash,
       );
       if (!row) return undefined;
@@ -353,7 +361,11 @@ export class Auth {
       const user = this.user(row.user_id);
       if (!user) return undefined;
       this.db.run("UPDATE auth_sessions SET last_used_at = ? WHERE hash = ?", this.#now(), hash);
-      return { ...userPrincipal(user.id, user.role, user.tenants), session: secret };
+      const principal = userPrincipal(user.id, user.role, user.tenants);
+      // A capped session never holds more than its cap, nor more than the user's role.
+      const cap = row.scopes === null ? undefined : new Set(parseJsonOr<Scope[]>(row.scopes, []));
+      const scopes = cap ? new Set([...principal.scopes].filter((scope) => cap.has(scope))) : principal.scopes;
+      return { ...principal, scopes, session: secret };
     }
     return undefined;
   }

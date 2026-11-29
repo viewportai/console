@@ -589,6 +589,13 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
         return { data: { session: wireSession(info) } };
       }
       case "approval.respond": {
+        // Every allow names the exact action it approves (the daemon's round-2 rule: no size threshold). A wrong
+        // digest is the supervisor's to refuse; a missing one is refused here.
+        if (request.decision === "allow" && request.action_digest === undefined)
+          throw new WireError(
+            "daemon.approval_action_mismatch",
+            "An allow must carry the action_digest of the action it approves.",
+          );
         const result = await s.respond(
           request.approval_id,
           defined({

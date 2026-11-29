@@ -9,6 +9,7 @@ import { type ConsoleApp, type ConsoleOptions, createConsole } from "../console.
 import { isConsoleError } from "../errors.js";
 import { formatFingerprint } from "../pairing/keys.js";
 import { readPrivateFile, resolveHome, writePrivateFile } from "../store/home.js";
+import { unprotectedHomeMessage } from "../store/home-guard.js";
 import { forgetKeychain } from "../store/identity.js";
 
 /** Where the CLI writes: injectable so tests capture output. */
@@ -35,7 +36,7 @@ const USAGE = `viewport-console [command] [options]
   pair [<link>] [--replace] pair a daemon from a link (--replace: re-pair one already paired); no argument: this machine's
   daemons [rm <id>]        list or remove paired daemons
   sources [add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>]
-           [--webhook] | rm <id>]
+           [--webhook] [--allow-private] | rm <id>]
   tokens [add <name> --scopes read,control [--tenants a,b] | rm <name>]
   receipts [verify | anchor]
   identity                 print Console's fingerprint and where its key is stored
@@ -47,6 +48,9 @@ Options:
   --host <h>  --port <p>   where serve listens (default 127.0.0.1:7071; --port 0 picks a free port)
   --no-open      do not open the browser        --no-pair     do not pair this machine's daemon
   --no-sources   do not add ./.viewport sources --no-link     print no sign-in link (what up uses)
+  --unprotected-home  pair this machine's daemon even though it does not hide Console's home from its agents
+                 (a --home other than ~/.viewport/console and $VIEWPORT_CONSOLE_HOME); CLI sign-in links then leave
+                 out approve. Better: export VIEWPORT_CONSOLE_HOME=<dir> for both the daemon and Console.
   --tenants      tokens add: limit the token to these tenants
   --json         machine-readable output`;
 
@@ -59,12 +63,14 @@ interface Flags {
   sources: boolean;
   link: boolean;
   replace: boolean;
+  unprotectedHome: boolean;
   json: boolean;
   name?: string;
   "reply-url"?: string;
   scopes?: string;
   tenants?: string;
   webhook: boolean;
+  allowPrivate: boolean;
 }
 
 function parse(argv: string[]): { command: string[]; flags: Flags } {
@@ -80,12 +86,14 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       "no-sources": { type: "boolean", default: false },
       "no-link": { type: "boolean", default: false },
       replace: { type: "boolean", default: false },
+      "unprotected-home": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       name: { type: "string" },
       "reply-url": { type: "string" },
       scopes: { type: "string" },
       tenants: { type: "string" },
       webhook: { type: "boolean", default: false },
+      "allow-private": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -101,12 +109,14 @@ function parse(argv: string[]): { command: string[]; flags: Flags } {
       sources: !values["no-sources"],
       link: !values["no-link"],
       replace: values.replace ?? false,
+      unprotectedHome: values["unprotected-home"] ?? false,
       json: values.json ?? false,
       ...(values.name ? { name: values.name } : {}),
       ...(values["reply-url"] ? { "reply-url": values["reply-url"] } : {}),
       ...(values.scopes ? { scopes: values.scopes } : {}),
       ...(values.tenants ? { tenants: values.tenants } : {}),
       webhook: values.webhook ?? false,
+      allowPrivate: values["allow-private"] ?? false,
     },
   };
 }
@@ -138,7 +148,10 @@ async function cliToken(app: ConsoleApp, home: string): Promise<string> {
 }
 
 /** A client to the running server (via `home/server.json`), else to an in-process Console on the same home. */
-async function clientFor(home: string, io: CliIO): Promise<{ client: ConsoleClient; close(): Promise<void> }> {
+async function clientFor(
+  home: string,
+  io: CliIO,
+): Promise<{ client: ConsoleClient; close(): Promise<void>; running: boolean }> {
   const serverFile = path.join(home, "server.json");
   const token = readPrivateFile(path.join(home, "cli-token"))?.trim();
   if (fs.existsSync(serverFile) && token) {
@@ -146,7 +159,7 @@ async function clientFor(home: string, io: CliIO): Promise<{ client: ConsoleClie
     const client = new ConsoleClient({ url: server.url, token });
     try {
       await client.me();
-      return { client, close: async () => {} };
+      return { client, close: async () => {}, running: true };
     } catch {
       // stale server.json: fall through to in-process
     }
@@ -159,7 +172,7 @@ async function clientFor(home: string, io: CliIO): Promise<{ client: ConsoleClie
     token: cli,
     fetch: ((input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init))) as typeof fetch,
   });
-  return { client, close: () => app.close() };
+  return { client, close: () => app.close(), running: false };
 }
 
 export async function runCli(argv: string[], io: CliIO): Promise<number> {
@@ -194,11 +207,15 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         return 0;
       }
     }
-    const { client, close } = await clientFor(home, io);
+    const { client, close, running } = await clientFor(home, io);
     try {
       switch (verb) {
         case "open": {
-          const url = await client.signInLink();
+          const { url, warning } = await client.request<{ url: string; warning?: string }>(
+            "POST",
+            "/api/v1/login/links",
+          );
+          if (warning) io.err(`warning: ${warning}`);
           // The link is single use: open the browser only for a person at a terminal, never for a script that
           // captures the printed link. Once the browser signs in with it, the printed copy is used up, so say so.
           if (flags.open && io.interactive && io.open) {
@@ -214,7 +231,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
                   body: { link: rest[0], replace: true },
                 })
               : await client.daemons.pair(rest[0])
-            : await client.daemons.pairLocal();
+            : await client.daemons.pairLocal({ unprotectedHome: flags.unprotectedHome });
           print(result, () => {
             io.out(
               `Paired ${result.daemon.name ?? "daemon"}  ${result.daemon_fingerprint.join(" ")}  ${result.daemon.role}`,
@@ -243,7 +260,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
           return 0;
         }
         case "sources":
-          return await sources(client, rest, flags, io, print);
+          return await sources(client, rest, flags, io, print, running);
         case "tokens": {
           if (rest[0] === "add" && rest[1]) {
             const scopes = (flags.scopes ?? "read").split(",").map((s) => s.trim()) as Scope[];
@@ -328,6 +345,7 @@ async function sources(
   flags: Flags,
   io: CliIO,
   print: (value: unknown, human: () => void) => void,
+  running: boolean,
 ): Promise<number> {
   if (rest[0] === "add") {
     const kind = rest[1];
@@ -352,11 +370,12 @@ async function sources(
                   name: flags.name,
                   ...(flags["reply-url"] ? { reply_url: flags["reply-url"] } : {}),
                   ...(flags.webhook ? { protocol: "webhook" as const } : {}),
+                  ...(flags.allowPrivate ? { allow_private: true } : {}),
                 }
               : undefined;
     if (!input) {
       io.err(
-        "Usage: sources add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>] [--webhook]",
+        "Usage: sources add evals <dir> | add receipts <path> | add trajectories <dir> | add hitl --name <n> [--reply-url <u>] [--webhook] [--allow-private]",
       );
       return 2;
     }
@@ -368,6 +387,11 @@ async function sources(
         io.out(`webhook url     ${result.webhook.url}`);
         io.out(`webhook secret  ${result.webhook.secret}   (shown once)`);
       }
+      // Without a running server the URL names the configured address, which `serve --port 0` will not use.
+      if (!running && (result.console_url || result.webhook))
+        io.err(
+          `note: no Console is running on this home, so the URL uses the configured address (${new URL(result.console_url ?? result.webhook!.url).host}). Start Console on that port (serve without --port 0), or set public_url, before the gate sends to it.`,
+        );
     });
     return 0;
   }
@@ -397,9 +421,10 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
     writePrivateFile(path.join(home, "server.json.tmp-swap"), JSON.stringify({ url: listening.url, pid: process.pid }));
     fs.renameSync(path.join(home, "server.json.tmp-swap"), path.join(home, "server.json"));
     io.out(`Viewport Console  ${listening.url}`);
+    let refusedHome = false;
     if (flags.pair && app.services.config.auto_pair) {
       try {
-        const paired = await app.daemons.pairLocal({ keep: true });
+        const paired = await app.daemons.pairLocal({ keep: true, allowUnprotectedHome: flags.unprotectedHome });
         if (paired.kept)
           io.out(
             `This machine's daemon is paired  ${paired.daemon.name ?? ""}  ${paired.daemon_fingerprint.join(" ")}  ${paired.daemon.role}  since ${paired.daemon.paired_at}`,
@@ -412,10 +437,18 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
         }
         for (const warning of paired.warnings) io.err(`warning: ${warning}`);
       } catch (error) {
-        if (!isConsoleError(error, "console.not_found"))
+        if (isConsoleError(error, "console.home_unprotected")) {
+          refusedHome = true;
+          io.err(`Did not pair this machine's daemon: ${error.message}`);
+        } else if (!isConsoleError(error, "console.not_found"))
           io.err(`Could not pair the local daemon: ${(error as Error).message}`);
       }
     }
+    // A home the local daemon does not hide (DESIGN 11 row 1), whether or not a daemon was paired just now.
+    if (!app.services.homeGuard.covered())
+      io.err(
+        `warning: ${refusedHome ? "" : `${unprotectedHomeMessage(home)} `}Until then, sign-in links from the CLI give read and control only.`,
+      );
     if (flags.sources) {
       const evals = path.join(io.cwd, ".viewport", "evals", "runs");
       const receipts = path.join(io.cwd, ".viewport", "receipts.jsonl");
@@ -483,6 +516,7 @@ function up(home: string, flags: Flags, io: CliIO): number {
     home,
     ...(flags.port ? ["--port", flags.port] : []),
     ...(flags.pair ? [] : ["--no-pair"]),
+    ...(flags.unprotectedHome ? ["--unprotected-home"] : []),
   ];
   const child = spawn(process.execPath, args, {
     detached: true,

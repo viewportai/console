@@ -26,6 +26,7 @@ export const CONSOLE_ERRORS = {
   "console.source_unreachable": 502,
   "console.home_invalid": 500,
   "console.home_locked": 500,
+  "console.home_unprotected": 409,
   "console.config_invalid": 500,
   "console.pair_link_invalid": 400,
   "console.pair_target_forbidden": 400,

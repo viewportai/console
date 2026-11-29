@@ -189,4 +189,10 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (daemon_id, session_id)
   );
   `,
+  // 3: sign-in links and sessions that carry fewer scopes than the user's role (the CLI token's links in a home the
+  // local daemon does not hide, DESIGN 11 row 1). NULL: the role's scopes.
+  `
+  ALTER TABLE sign_in_tokens ADD COLUMN scopes TEXT;
+  ALTER TABLE auth_sessions ADD COLUMN scopes TEXT;
+  `,
 ];

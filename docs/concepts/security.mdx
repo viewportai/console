@@ -14,7 +14,8 @@ Console cannot fix that from inside the same account. What it does:
   available. Any other `--home`, and the default home without a keychain, keeps them in files inside the home
   (0600), sealed when `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set.
 - The CLI's own token has no `approve` scope, but it can mint a sign-in link, which signs in as the local admin.
-  Treat it as approve-equivalent: anything that can read `<home>/cli-token` can answer approvals.
+  Treat it as approve-equivalent: anything that can read `<home>/cli-token` can answer approvals. In a home the
+  local daemon does not hide from its agents, its links sign in with read and control only.
 - Secrets at rest (the review key, relay tokens, HITL secrets, store DSNs) are sealed when
   `VIEWPORT_CONSOLE_ENCRYPTION_KEY` is set, and plaintext left from before is sealed on the next start. `doctor`
   lists every secret still stored in plaintext.
@@ -31,9 +32,16 @@ Console cannot fix that from inside the same account. What it does:
 | `child_isolation: "none"` (isolation turned off, or an older daemon) | Agents running as the same OS user can read the daemon's home and Console's key | A warning in `viewport-console doctor`, on the Daemons screen, and when Console pairs the daemon on this machine |
 
 For a daemon that reports `"none"`, or agents you do not trust at all, use a separate OS user or a container, or
-run Console on another machine. The sandbox denies Console's home at `~/.viewport/console`, or wherever the
-daemon's environment sets `VIEWPORT_CONSOLE_HOME`; a Console home anywhere else needs the daemon's
-`sandbox.denyRead`.
+run Console on another machine.
+
+**Console's home must be one the daemon hides.** The sandbox denies Console's home at `~/.viewport/console`, or
+wherever the daemon's environment sets `VIEWPORT_CONSOLE_HOME`. For any other home, agents can read Console's keys
+and CLI token, so use `export VIEWPORT_CONSOLE_HOME=<dir>` for the daemon and Console both instead of `--home`.
+Console checks: for a home that is neither, it does not pair this machine's daemon on start
+(`console.home_unprotected`; `--unprotected-home` overrides), `doctor` and `serve` warn with the export line, and
+the CLI token's sign-in links leave out approve and admin. Console also sends its home's real path in the local
+pairing offer (`console_home`); a daemon that supports it adds the home to its deny roots and lists them in
+`hello.isolation`, and Console then checks its home against that list instead of assuming.
 
 ## Threats and mitigations
 

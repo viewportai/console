@@ -3,6 +3,7 @@ import { PeerName } from "@viewportai/daemon/protocol";
 import { ConsoleError } from "../errors.js";
 import { daemonIdOf, groupFingerprint } from "../pairing/keys.js";
 import { type PairingPreview, type PairLink, PairLinkError, parsePairLink, previewPairing } from "../pairing/link.js";
+import { exportLine, type HomeGuard, unprotectedHomeMessage } from "../store/home-guard.js";
 import type { ConsoleIdentity } from "../store/identity.js";
 import type { DaemonHub } from "./hub.js";
 import type { DaemonRecord, DaemonRegistry } from "./registry.js";
@@ -18,6 +19,18 @@ export interface PairingOptions {
   lookup?: Lookup;
   /** The loopback direct target a local daemon is asked to offer (DESIGN 4.5 step 4). */
   localDirectUrl?: string;
+  /** Whether the local daemon hides Console's home from its agents; local pairing refuses when it does not. */
+  homeGuard?: HomeGuard;
+}
+
+export interface PairLocalOptions {
+  /** On start: keep a working pairing with this daemon instead of pairing again. */
+  keep?: boolean;
+  /**
+   * Pair even though the daemon does not hide Console's home from its agents (`--unprotected-home`). Console then
+   * stays in its unprotected mode: the CLI token mints only read/control sign-in links.
+   */
+  allowUnprotectedHome?: boolean;
 }
 
 export interface PairResult {
@@ -292,7 +305,7 @@ export class Pairing {
   }
 
   /** Flow C (DESIGN 4.5): the daemon running as this OS user, over its local socket. */
-  async pairLocal(options: { keep?: boolean } = {}): Promise<PairResult> {
+  async pairLocal(options: PairLocalOptions = {}): Promise<PairResult> {
     const local = await this.o.hub.network.local?.();
     if (!local)
       throw new ConsoleError(
@@ -307,14 +320,41 @@ export class Pairing {
               "This daemon reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key, and act as Console.",
             ]
           : [];
+      // A daemon that isolates its children hides only the homes it knows: Console's must be one of them.
+      const guard = hello.child_isolation === "home" ? this.o.homeGuard : undefined;
+      const homeCheck = guard?.check(hello);
+      const homeWarning: string[] = [];
+      const refuseHome = (verified: boolean) => {
+        const message = unprotectedHomeMessage(guard!.home!, verified);
+        if (!options.allowUnprotectedHome)
+          throw new ConsoleError("console.home_unprotected", `${message} To pair anyway: --unprotected-home.`, {
+            details: { home: guard!.home, fix: exportLine(guard!.home!), verified },
+          });
+        homeWarning.push(
+          `${message} Paired anyway (--unprotected-home); sign-in links from the CLI token leave out approve.`,
+        );
+      };
+      // An older daemon does not list its deny roots: the interim rule decides now.
+      if (homeCheck && !homeCheck.verified && homeCheck.coverage === "unprotected") refuseHome(false);
+      // An older daemon that does not list its deny roots, with Console's home in $VIEWPORT_CONSOLE_HOME: covered only
+      // if the daemon was started with the same variable, which Console cannot see.
+      if (homeCheck && !homeCheck.verified && homeCheck.coverage === "env")
+        homeWarning.push(
+          `This daemon does not list the paths it hides from its agents (an older daemon), so Console assumes it was started with the same VIEWPORT_CONSOLE_HOME (${guard!.home}). If it was not, agents can read Console's keys: restart it from a shell with \`${exportLine(guard!.home!)}\`.`,
+        );
+      const recheckAfterOffer = homeCheck?.verified === true && homeCheck.coverage === "unprotected";
       // On start (`keep`): a daemon already paired with this Console and answering keeps its pairing and paired_at.
       // Only one that is not paired, or whose pairing no longer works, is paired again.
-      if (options.keep) {
+      if (options.keep && !recheckAfterOffer) {
         const existing = this.o.registry.get(hello.daemon.id);
         if (existing) {
           if (!this.o.hub.isOnline(existing.daemon_id)) await this.o.hub.reconnect(existing.daemon_id).catch(() => {});
           if (this.o.hub.isOnline(existing.daemon_id))
-            return { ...this.#result(existing, existing.daemon_id), warnings: isolationWarning, kept: true };
+            return {
+              ...this.#result(existing, existing.daemon_id),
+              warnings: [...homeWarning, ...isolationWarning],
+              kept: true,
+            };
         }
       }
       // A daemon.json written by another daemon (a stale file, a different daemon on the socket) says nothing here.
@@ -336,6 +376,8 @@ export class Pairing {
           direct_url: directUrl,
           name: hello.daemon.name,
           ttl_ms: 30_000,
+          // A daemon that knows this field adds Console's home to its deny roots; older daemons ignore it.
+          ...(guard?.realHome() ? { console_home: guard.realHome()! } : {}),
         });
       } catch (error) {
         if ((error as { code?: string }).code === "daemon.forbidden")
@@ -345,6 +387,9 @@ export class Pairing {
           );
         throw error;
       }
+      // A daemon that lists its deny roots and did not cover Console's home at hello: ask again now that the offer
+      // carried console_home. An offer left unredeemed simply expires.
+      if (recheckAfterOffer && guard!.check(await local.hello()).coverage === "unprotected") refuseHome(true);
       const link = this.#parse(offer.link);
       if ((await daemonIdOf(link.daemonPublicKey)) !== hello.daemon.id)
         throw new ConsoleError("console.pair_failed", "The local daemon's link names a different daemon key.");
@@ -354,7 +399,7 @@ export class Pairing {
         result.warnings.push(
           `Could not read the daemon's Direct address (daemon.json in its home), so Console assumed ${DEFAULT_LOCAL_DIRECT}. Set daemon.local_direct_url in console.yaml if it listens elsewhere.`,
         );
-      result.warnings.push(...isolationWarning);
+      result.warnings.push(...homeWarning, ...isolationWarning);
       return result;
     } finally {
       await local.close();

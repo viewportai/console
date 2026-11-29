@@ -18,7 +18,18 @@ for (const key of Object.keys(env)) if (key.startsWith("VIEWPORT_")) delete env[
 // Node strips TypeScript types without a flag only from 22.18; Console's floor is 22.13, where the flag (22.6+)
 // is needed. NODE_OPTIONS carries it to examples that start child processes of their own.
 const [major, minor] = process.versions.node.split(".").map(Number);
-if (major === 22 && minor < 18) env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --experimental-strip-types`.trim();
+if (major < 22 || (major === 22 && minor < 13)) {
+  console.log(
+    `FAIL Node ${process.versions.node}: the examples need Node 22.13 or later (22.18 or later runs them without a flag)`,
+  );
+  process.exit(1);
+}
+if ((major === 22 && minor < 18) || (major === 23 && minor < 6)) {
+  console.log(
+    `Node ${process.versions.node}: running the TypeScript examples with --experimental-strip-types (22.18 or later needs no flag)`,
+  );
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --experimental-strip-types`.trim();
+}
 
 const filter = (name) => !process.argv[2] || name.includes(process.argv[2]);
 const list = (folder, main) =>

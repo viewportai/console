@@ -140,6 +140,12 @@ export async function createTestConsole(
     publicUrl: TEST_CONSOLE_URL,
     webRoot: false,
     fetch: outbound,
+    // Test gates live on reserved .test names that never resolve; asking the system resolver can take 30 seconds.
+    lookup: async (hostname) => {
+      if (hostname.endsWith(".test"))
+        throw Object.assign(new Error(`${hostname} is a test name`), { code: "ENOTFOUND" });
+      return (await import("node:dns/promises")).lookup(hostname, { all: true }).then((a) => a.map((x) => x.address));
+    },
     env: {},
     ...options,
   });

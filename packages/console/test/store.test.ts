@@ -32,9 +32,9 @@ afterEach(() => {
 describe("database", () => {
   it("migrates once and runs transactions", () => {
     const db = Database.open(":memory:");
-    expect(db.version).toBe(2);
+    expect(db.version).toBe(3);
     db.migrate();
-    expect(db.version).toBe(2);
+    expect(db.version).toBe(3);
     db.tx(() => db.run("INSERT INTO meta (key, value) VALUES (?, ?)", "a", "1"));
     expect(() =>
       db.tx(() => {
@@ -220,7 +220,7 @@ describe("migration 2 (retention by Console's clock)", () => {
       );
       raw.close();
       const db = Database.open(file);
-      expect(db.version).toBe(2);
+      expect(db.version).toBe(3);
       expect(db.get("SELECT ended_seen_at FROM sessions")).toEqual({ ended_seen_at: "2026-01-02T00:00:00.000Z" });
       db.close();
     } finally {

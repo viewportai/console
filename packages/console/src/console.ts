@@ -17,9 +17,10 @@ import { type Clock, isoAt, systemClock } from "./clock.js";
 import { type ConfigFile, isLoopback, type ResolvedConfig, readConfigFile, resolveConfig } from "./config/config.js";
 import { clientNetwork, localDaemonHome, readDaemonState } from "./daemons/client-network.js";
 import { DaemonHub } from "./daemons/hub.js";
-import { loopbackFor, Pairing } from "./daemons/pairing.js";
+import { loopbackFor, Pairing, type PairLocalOptions } from "./daemons/pairing.js";
 import { DaemonRegistry } from "./daemons/registry.js";
 import { SessionStore } from "./daemons/session-store.js";
+import type { Lookup } from "./daemons/ssrf.js";
 import type { DaemonNetwork } from "./daemons/transport.js";
 import { ConsoleError } from "./errors.js";
 import { type IdGenerator, ulidIds } from "./ids.js";
@@ -34,6 +35,7 @@ import { ReceiptSources } from "./sources/receipt-sources.js";
 import { type SourceInput, SourceRegistry } from "./sources/registry.js";
 import { Database } from "./store/db.js";
 import { assertSafeHome, ensureHome, HomeLock, resolveHome } from "./store/home.js";
+import { HomeGuard } from "./store/home-guard.js";
 import {
   type ConsoleIdentity,
   type IdentityVault,
@@ -71,6 +73,8 @@ export interface ConsoleOptions {
   redact?: Redactor | false;
   /** Outbound HTTP (HITL replies). */
   fetch?: typeof fetch;
+  /** Name resolution for the SSRF checks on HITL reply URLs. Default: the system resolver. */
+  lookup?: Lookup;
   /** Proxy-mode proof override (tests); else built from `auth` config. */
   proof?: IdentityProof;
   tailscale?: TailscaleLocalApi;
@@ -110,6 +114,8 @@ export interface ConsoleServices {
   hooks: HitlHooks;
   origins: Origins;
   webRoot: string | undefined;
+  /** Whether the local daemon hides this home from its agents (DESIGN 11 row 1). */
+  homeGuard: HomeGuard;
   /** Attributes library calls (`app.inbox.answer(...)` from code). */
   system: Principal;
 }
@@ -130,7 +136,7 @@ export interface ConsoleApp {
   };
   daemons: {
     pair(link: string, options?: { replace?: boolean }): ReturnType<Pairing["pair"]>;
-    pairLocal(options?: { keep?: boolean }): ReturnType<Pairing["pairLocal"]>;
+    pairLocal(options?: PairLocalOptions): ReturnType<Pairing["pairLocal"]>;
     preview(link: string): ReturnType<Pairing["preview"]>;
     list(): ReturnType<DaemonHub["view"]>[];
     remove(daemonId: string): ReturnType<Pairing["unpair"]>;
@@ -247,10 +253,12 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
             },
           }),
     });
+    const homeGuard = new HomeGuard(home, env);
     const pairing = new Pairing({
       hub,
       registry,
       identity,
+      homeGuard,
       ...(config.daemon.local_direct_url ? { localDirectUrl: config.daemon.local_direct_url } : {}),
     });
     const chain = new ConsoleChain(db, clock, ids);
@@ -279,7 +287,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
               ),
             )
           : loadOrCreateReviewKey(db, box, reviewProbe?.state === "ok" ? reviewProbe.entry : undefined));
-    const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey);
+    const sources = new SourceRegistry(db, box, clock, ids, baseUrl, reviewKey, options.lookup);
     for (const source of config.sources) await sources.add(source as SourceInput);
     const stores = new HitlStores((source) => sources.storeTarget(source));
     const receipts = new ReceiptSources(chain, sources, stores);
@@ -294,6 +302,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       clock,
       ids,
       ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.lookup ? { lookup: options.lookup } : {}),
       ...(options.random ? { random: options.random } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
     });
@@ -320,6 +329,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       inbox,
       hooks,
       origins,
+      homeGuard,
       webRoot: options.webRoot === false ? undefined : (options.webRoot ?? defaultWebRoot()),
       system: tokenPrincipal("app", ["read", "control", "approve", "admin"], null),
     };

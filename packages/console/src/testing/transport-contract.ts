@@ -104,10 +104,19 @@ export async function until<T>(check: () => T | undefined | Promise<T | undefine
  * The `DaemonTransport` contract (DESIGN 3.2): every implementation (in-process today, the daemon's own client over
  * Direct, Relay later) must pass it unchanged. `make` builds a test supervisor's daemon and an open transport to it.
  */
+export interface ContractOptions {
+  /**
+   * The daemon refuses every allow without a matching `action_digest`, small actions included (the daemon's round-2
+   * rule). Default true; false only for a daemon dist from before that rule.
+   */
+  allowNeedsDigest?: boolean;
+}
+
 export function describeDaemonTransport(
   name: string,
   make: (options: TransportHarnessOptions) => Promise<TransportHarness>,
   createSupervisor: () => TestSupervisor,
+  contract: ContractOptions = {},
 ): void {
   describe(`DaemonTransport contract: ${name}`, () => {
     const open: { harness: TransportHarness; supervisor: TestSupervisor }[] = [];
@@ -245,6 +254,11 @@ export function describeDaemonTransport(
           action_digest: wrong,
         }),
       ).rejects.toMatchObject({ code: "daemon.approval_action_mismatch" });
+      // An allow without a digest is refused too, however small the action.
+      if (contract.allowNeedsDigest !== false)
+        await expect(
+          t.request({ type: "approval.respond", approval_id: pending.approval_id, decision: "allow" }),
+        ).rejects.toMatchObject({ code: "daemon.approval_action_mismatch" });
       const answer = {
         type: "approval.respond" as const,
         approval_id: pending.approval_id,

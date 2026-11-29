@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -24,12 +25,14 @@ from viewportai import hitl
 HERE = Path(__file__).parent
 CLI = HERE.parents[2] / "packages" / "console" / "dist" / "cli" / "bin.js"
 home = Path(tempfile.mkdtemp(prefix="vpc-example-", dir=Path.home()))  # Console refuses a home in the temp dir
+# VIEWPORT_CONSOLE_HOME, not --home: the home a local daemon hides from its agents, so the CLI's links can approve.
+env = {**os.environ, "VIEWPORT_CONSOLE_HOME": str(home)}
 
 
 def console(*args: str) -> str:
     """Run the `viewport-console` CLI against this example's home."""
-    command = ["node", "--no-warnings", str(CLI), "--home", str(home), *args]
-    return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    command = ["node", "--no-warnings", str(CLI), *args]
+    return subprocess.run(command, capture_output=True, text=True, check=True, env=env).stdout
 
 
 def http(method: str, url: str, body: object = None, headers: dict[str, str] | None = None) -> Any:  # noqa: ANN401
@@ -68,8 +71,8 @@ async def approve_in_console(base: str) -> None:
 def start_console() -> tuple[subprocess.Popen[str], str]:
     """`viewport-console serve` on a free port; returns the process and the URL it prints first."""
     serve = ["serve", "--port", "0", "--no-pair", "--no-sources", "--no-open"]
-    command = ["node", "--no-warnings", str(CLI), "--home", str(home), *serve]
-    server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    command = ["node", "--no-warnings", str(CLI), *serve]
+    server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
     assert server.stdout is not None
     first = server.stdout.readline()  # "Viewport Console  http://127.0.0.1:<port>"
     if not first.startswith("Viewport Console"):

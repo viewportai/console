@@ -133,23 +133,29 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
 ```
 
 1. Look at the UI. The examples in steps 2 and 3 are self-contained (each starts its own Console), so this step is
-   only for seeing Console in a browser. `--home` keeps everything in a throwaway directory instead of
-   `~/.viewport/console` (`VIEWPORT_CONSOLE_HOME` works too), and `--no-pair` leaves any daemon you already run
-   alone, so an existing setup is never touched. The home can't be inside the current folder (Console refuses it
-   with `console.home_invalid`, since agents can write there), which is why these examples use `~/vpc-try`:
+   only for seeing Console in a browser. `VIEWPORT_CONSOLE_HOME` keeps everything in a throwaway directory instead
+   of `~/.viewport/console`, `--port 0` picks a free port, and `--no-pair` leaves any daemon you already run alone,
+   so an existing setup is never touched:
 
    ```bash
-   viewport-console serve --home ~/vpc-try --no-pair
-   #  Viewport Console  http://127.0.0.1:7071
+   export VIEWPORT_CONSOLE_HOME=~/vpc-try
+   viewport-console serve --port 0 --no-pair
+   #  Viewport Console  http://127.0.0.1:53817
    #  Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.
    ```
 
-   `serve` signs you in by opening your browser with a single-use link that lasts 10 minutes. With `--no-open` it
-   prints the link instead (`Sign in: http://127.0.0.1:7071/login#t=...`). For another link later, run
-   `viewport-console --home ~/vpc-try open` (add `--no-open` for a link to paste elsewhere). Node also prints an
-   `ExperimentalWarning` for `node:sqlite`, which is harmless. Console also registers
-   `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist (`--no-sources` turns that off). Stop
-   it with Ctrl-C when you are done, then `rm -rf ~/vpc-try`. A `--home` other than the default keeps its keys in
+   The first line shows the port it picked. `serve` signs you in by opening your browser with a single-use link that
+   lasts 10 minutes. With `--no-open` it prints the link instead (`Sign in: http://127.0.0.1:53817/login#t=...`).
+   For another link later, run `viewport-console open` in a shell with the same export (add `--no-open` for a link
+   to paste elsewhere). Node also prints an `ExperimentalWarning` for `node:sqlite`, which is harmless. Console also
+   registers `./.viewport/evals/runs` and `./.viewport/receipts.jsonl` when they exist (`--no-sources` turns that
+   off). Stop it with Ctrl-C when you are done, then `rm -rf ~/vpc-try`.
+
+   Why the export and not `--home`: a daemon hides Console's home from its agents only where it knows to look,
+   `~/.viewport/console` or `$VIEWPORT_CONSOLE_HOME`, so exporting it before starting both keeps agents from
+   reading Console's keys and CLI token. Console warns, and does not pair this machine's daemon, for a `--home`
+   the daemon does not hide. The home can't be inside the current folder either (Console refuses it with
+   `console.home_invalid`): agents work there and can write to it. A home other than the default keeps its keys in
    files inside it (only the default home uses the OS keychain), so deleting the folder removes everything.
 
 2. TypeScript: run the approval round trip above, against a real daemon running a scripted agent.
@@ -158,6 +164,9 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    node examples/ts/answer-daemon-approval/main.ts
    ```
 
+   On Node 22.13 to 22.17, add `--experimental-strip-types` after `node` (Node 22.18 or later runs TypeScript as
+   is); without it Node stops with `ERR_UNKNOWN_FILE_EXTENSION`. `make examples` adds the flag itself.
+
 3. Python: run the gated refund above. It starts its own Console on a free port, registers the gate as a HITL
    source, and answers from the inbox.
 
@@ -165,19 +174,21 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
    uv run --project examples/python python examples/python/gate-in-console/main.py
    ```
 
-4. A real daemon. Start the daemon first, in a throwaway home again. Then start Console in the same shell, so it
-   finds and pairs the daemon. A session started on the daemon appears live in Sessions:
+4. A real daemon. Export both homes first, so the daemon knows where Console's home is and hides it from its
+   agents. Start the daemon, then Console in the same shell, so it finds and pairs the daemon. Both pick free ports,
+   so they never collide with a setup you already run. A session started on the daemon appears live in Sessions:
 
    ```bash
-   export VIEWPORT_HOME=~/vpd-try
-   viewport-daemon up
-   viewport-console serve --home ~/vpc-try          # opens the browser; prints "Paired this machine's daemon ..."
-   # in a second shell, with the aliases and VIEWPORT_HOME set again:
+   export VIEWPORT_HOME=~/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
+   viewport-daemon up --direct 127.0.0.1:0     # prints "Direct  ws://127.0.0.1:<port>/v1/connect"
+   viewport-console serve --port 0             # prints its URL; opens the browser; "Paired this machine's daemon ..."
+   # in a second shell, with the aliases and the same export:
    viewport-daemon start command --cwd "$PWD" -- npm --version
    ```
 
-   Clean up with `viewport-console --home ~/vpc-try down`, `viewport-daemon down` and `rm -rf ~/vpc-try ~/vpd-try`.
-   The [docs quickstart](docs/quickstart.mdx) walks through this step by step.
+   `viewport-daemon status` shows the daemon's port again; Console finds it on its own. Clean up with
+   `viewport-console down`, `viewport-daemon down` and `rm -rf ~/vpc-try ~/vpd-try`. The
+   [docs quickstart](docs/quickstart.mdx) walks through this step by step.
 
    Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code
    installed. Sandboxed sessions need their own login: run `claude setup-token`, then `viewport-daemon claude-token`

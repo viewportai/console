@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Clock } from "../clock.js";
+import { assertReplyTarget, type Lookup } from "../daemons/ssrf.js";
 import { ConsoleError } from "../errors.js";
 import type { IdGenerator } from "../ids.js";
 import type { HitlSourceLookup, HitlTarget } from "../inbox/inbox.js";
@@ -18,7 +19,15 @@ export const SOURCE_KINDS: readonly SourceKind[] = ["evals", "receipts", "hitl",
 export type SourceInput =
   | { kind: "evals"; dir: string; name?: string }
   | { kind: "receipts"; path?: string; store?: string; name?: string; anchor?: string }
-  | { kind: "hitl"; name: string; reply_url?: string; channel?: string; protocol?: HitlProtocol }
+  | {
+      kind: "hitl";
+      name: string;
+      reply_url?: string;
+      channel?: string;
+      protocol?: HitlProtocol;
+      /** Let `reply_url` point at a private or shared range (a gate on the LAN or tailnet). Loopback needs nothing. */
+      allow_private?: boolean;
+    }
   | { kind: "hitl_store"; dsn?: string; path?: string; name?: string }
   | { kind: "trajectories"; dsn?: string; dir?: string; name?: string };
 
@@ -134,6 +143,8 @@ export class SourceRegistry implements HitlSourceLookup {
     private readonly baseUrl: () => string,
     /** Console's Ed25519 review key: its public half goes into the console URL. */
     private readonly reviewKey: () => Promise<ReviewKey>,
+    /** Name resolution for the reply URL check (tests). */
+    private readonly lookup?: Lookup,
   ) {}
 
   list(kind?: SourceKind): SourceRecord[] {
@@ -164,6 +175,11 @@ export class SourceRegistry implements HitlSourceLookup {
     if (!SOURCE_KINDS.includes(input.kind))
       throw new ConsoleError("console.invalid_request", `kind is one of ${SOURCE_KINDS.join(", ")}.`);
     const validated = this.#validate(input);
+    if (typeof validated.config.reply_url === "string")
+      await assertReplyTarget(validated.config.reply_url, {
+        allowPrivate: validated.config.allow_private === true,
+        ...(this.lookup ? { lookup: this.lookup } : {}),
+      });
     // A DSN carries a database password: it is kept sealed in the secret column, shown only without credentials.
     const dsn =
       typeof validated.config.dsn === "string"
@@ -249,6 +265,7 @@ export class SourceRegistry implements HitlSourceLookup {
             channel,
             protocol,
             ...(input.reply_url ? { reply_url: validateReplyUrl(input.reply_url, channel) } : {}),
+            ...(input.allow_private === true ? { allow_private: true } : {}),
           },
         };
       }
@@ -313,12 +330,13 @@ export class SourceRegistry implements HitlSourceLookup {
   async hitl(sourceId: string): Promise<HitlTarget | undefined> {
     const row = this.db.get<Row>("SELECT * FROM sources WHERE id = ? AND kind = 'hitl'", sourceId);
     if (!row?.secret) return undefined;
-    const config = parseJson<{ reply_url?: string; protocol?: HitlProtocol }>(row.config);
+    const config = parseJson<{ reply_url?: string; protocol?: HitlProtocol; allow_private?: boolean }>(row.config);
     return {
       id: row.id,
       name: row.name,
       protocol: config.protocol ?? "webhook",
       ...(config.reply_url ? { reply_url: config.reply_url } : {}),
+      ...(config.allow_private ? { allow_private: true } : {}),
       secret: await this.box.open(row.secret, secretContext(row.id)),
     };
   }

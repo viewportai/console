@@ -93,3 +93,73 @@ export async function assertDialable(url: string, lookup: Lookup = defaultLookup
       throw new ConsoleError("console.pair_target_forbidden", `Console never dials ${why}.`, { details: { url } });
   }
 }
+
+/**
+ * Why an address is on a private network (RFC 1918, carrier-grade NAT 100.64.0.0/10 which Tailscale uses, IPv6
+ * unique local fc00::/7, and IPv4 embedded in IPv6), or undefined. Loopback is not private here: it is this machine.
+ */
+export function privateAddress(address: string): string | undefined {
+  const ip = address.replace(/^\[|\]$/g, "").split("%")[0]!;
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const n = ipv4ToInt(ip);
+    if (n >>> 24 === 10) return "a private address (10.0.0.0/8)";
+    if (n >>> 20 === (172 << 4) + 1) return "a private address (172.16.0.0/12)";
+    if (n >>> 16 === (192 << 8) + 168) return "a private address (192.168.0.0/16)";
+    if (n >>> 22 === (100 << 2) + 1) return "a shared address (100.64.0.0/10)";
+    return undefined;
+  }
+  if (family === 6) {
+    const groups = expandIpv6(ip);
+    if ((groups[0]! & 0xfe00) === 0xfc00) return "a unique local address (fc00::/7)";
+    const v4 = (hi: number, lo: number) => `${hi >>> 8}.${hi & 0xff}.${lo >>> 8}.${lo & 0xff}`;
+    if (groups[0] === 0x2002) return privateAddress(v4(groups[1]!, groups[2]!));
+    const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
+    const mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+    const compatible = groups.slice(0, 6).every((g) => g === 0) && (groups[6] !== 0 || groups[7]! > 1);
+    if (nat64 || mapped || compatible) return privateAddress(v4(groups[6]!, groups[7]!));
+  }
+  return undefined;
+}
+
+export interface ReplyTargetOptions {
+  /** Allow private and shared ranges (a gate on the LAN or the tailnet). Loopback is always allowed. */
+  allowPrivate?: boolean;
+  lookup?: Lookup;
+}
+
+/**
+ * The SSRF guard for HITL reply URLs (DESIGN 6.1): never link-local, cloud metadata or unspecified addresses (as for
+ * pairing targets), and private ranges only with `allowPrivate`. Every resolved address is checked (a name that
+ * resolves to metadata is refused too; one that does not resolve passes, since nothing can be sent to it). Throws
+ * `console.invalid_request` with `details.reason: "reply_url_forbidden"`.
+ */
+export async function assertReplyTarget(url: string, options: ReplyTargetOptions = {}): Promise<void> {
+  const parsed = new URL(url);
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  let addresses: string[];
+  if (net.isIP(host)) addresses = [host];
+  else {
+    try {
+      addresses = await (options.lookup ?? defaultLookup)(host);
+    } catch {
+      // A name that does not resolve reaches nothing: registration may come before the gate is up, and a delivery
+      // to it simply fails and is retried.
+      return;
+    }
+  }
+  for (const address of addresses) {
+    const why = forbiddenAddress(address);
+    if (why)
+      throw new ConsoleError("console.invalid_request", `reply_url points at ${why}; Console never sends there.`, {
+        details: { reason: "reply_url_forbidden", address },
+      });
+    const priv = options.allowPrivate ? undefined : privateAddress(address);
+    if (priv)
+      throw new ConsoleError(
+        "console.invalid_request",
+        `reply_url points at ${priv}. To send reviews to a gate on your network, add the source with allow_private: true (CLI: --allow-private).`,
+        { details: { reason: "reply_url_private", address } },
+      );
+  }
+}

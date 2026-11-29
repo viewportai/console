@@ -337,13 +337,19 @@ export class ConsoleClient {
         console_fingerprint: string[];
         warnings: string[];
       }>("POST", "/api/v1/daemons", { body: { link, ...(options.replace ? { replace: true } : {}) } }),
-    pairLocal: () =>
+    /**
+     * Pair this machine's daemon. `unprotectedHome: true` pairs even when the daemon does not hide Console's home
+     * from its agents (409 `console.home_unprotected` otherwise).
+     */
+    pairLocal: (options: { unprotectedHome?: boolean } = {}) =>
       this.request<{
         daemon: DaemonView;
         daemon_fingerprint: string[];
         console_fingerprint: string[];
         warnings: string[];
-      }>("POST", "/api/v1/daemons", { body: { local: true } }),
+      }>("POST", "/api/v1/daemons", {
+        body: { local: true, ...(options.unprotectedHome ? { unprotected_home: true } : {}) },
+      }),
     update: async (id: string, patch: { name?: string | null; send_actor?: boolean }) =>
       (await this.request<{ daemon: DaemonView }>("PATCH", `/api/v1/daemons/${enc(id)}`, { body: patch })).daemon,
     remove: (id: string) => this.request<{ left: boolean; command?: string }>("DELETE", `/api/v1/daemons/${enc(id)}`),

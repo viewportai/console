@@ -14,7 +14,12 @@ viewport-console sources add hitl --name refunds --reply-url http://127.0.0.1:30
 ```
 
 `--reply-url` is where the gated app serves `gate.webhooks()`. It must end in the channel's name (`console` by
-default). The printed URL carries the source id, the delivery secret and Console's public review key.
+default). Console never sends to link-local or cloud metadata addresses, and sends to a private or shared range
+(10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) only with `--allow-private`, for a gate on your LAN or tailnet;
+loopback needs nothing. The host is checked when the source is added and again before every send. The printed URL
+carries the source id, the delivery secret and Console's public review key. Without a running Console it names the
+configured address (`127.0.0.1:7071` by default), and the CLI says so: start Console on that port, not
+`--port 0`, before the gate sends to it.
 
 <include lang="ts" meta='title="examples/ts/answer-hitl-approval/main.ts"'>../../examples/ts/answer-hitl-approval/main.ts#source</include>
 

@@ -133,13 +133,15 @@ describe("viewport-console CLI", () => {
     await network.add(daemon);
     network.setLocal(daemon);
     let stop: () => void = () => {};
+    // The home the daemon hides: $VIEWPORT_CONSOLE_HOME (a bare --home elsewhere is refused, see home-guard.test).
     const out = io({
       cwd,
+      env: { VIEWPORT_CONSOLE_HOME: home },
       consoleOptions: { network, identityVault: memoryVault(), port: 0 },
       open: () => {},
       untilSignal: () => new Promise<void>((r) => (stop = r)),
     });
-    const running = runCli(["--home", home], out);
+    const running = runCli([], out);
     await until(() => out.lines.some((l) => l.startsWith("Sign in:")) || undefined);
     expect(out.lines.find((l) => l.startsWith("Sign in:"))).toMatch(/^Sign in: http/);
     expect(out.lines[0]).toMatch(/^Viewport Console\s+http:\/\/127\.0\.0\.1:\d+/);

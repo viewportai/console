@@ -26,41 +26,50 @@ alias viewport-daemon="node $DAEMON/dist/cli/bin.js"
 ```
 
 Throwaway homes keep an existing setup untouched: `VIEWPORT_HOME` is the daemon's home (Console reads it too, to
-find the daemon on this machine), and `--home` is Console's. Console's home can't be inside the current folder (it
-refuses with `console.home_invalid`, since agents can write there), so these steps use `~/vpc-try`.
+find the daemon on this machine), and `VIEWPORT_CONSOLE_HOME` is Console's. Export both before starting either: a
+daemon hides Console's home from its agents only where it knows to look, `~/.viewport/console` or
+`$VIEWPORT_CONSOLE_HOME` in its own environment, so this keeps agents from reading Console's keys and CLI token.
+(A `--home` the daemon does not hide makes Console warn and skip pairing this machine's daemon.) Console's home
+can't be inside the current folder either: agents work there and can write to it, so Console refuses it with
+`console.home_invalid`.
 
 ## 1. Start the daemon
 
 ```bash
-export VIEWPORT_HOME=~/vpd-try
-viewport-daemon up
+export VIEWPORT_HOME=~/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
+viewport-daemon up --direct 127.0.0.1:0
 #  Started the daemon (pid 13405); log /Users/you/vpd-try/daemon.log.
 #  Daemon     running (pid 13405)
 #  ID         vpd_hvlyqpmxo46vq2yhw6btocyzs3
+#  Direct     ws://127.0.0.1:53804/v1/connect
 ```
+
+`--direct 127.0.0.1:0` picks a free port, so it never collides with a daemon you already run on 7070.
+`viewport-daemon status` shows it again; Console finds it on its own.
 
 ## 2. Start Console and pair the daemon
 
-In the same shell (so `VIEWPORT_HOME` is set):
+In the same shell (so both homes are set):
 
 ```bash
-viewport-console serve --home ~/vpc-try
-#  Viewport Console  http://127.0.0.1:7071
+viewport-console serve --port 0
+#  Viewport Console  http://127.0.0.1:53817
 #  Paired this machine's daemon  Mac  vpd_hvly qpmx o46v q2yh w6bt ocyz s3  controller
 #  Undo: viewport-console daemons rm <id>, or run with --no-pair.
 #  Sign in: opened in your browser (single use). `viewport-console open --no-open` prints another link.
 ```
 
-`serve` signs you in by opening your browser with a single-use link that lasts 10 minutes. With `--no-open` it
-prints the link instead (`Sign in: http://127.0.0.1:7071/login#t=...`). For another link later, run
-`viewport-console --home ~/vpc-try open` (add `--no-open` for a link to paste elsewhere). On start
+`--port 0` picks a free port too; the first line shows it. `serve` signs you in by opening your browser with a
+single-use link that lasts 10 minutes. With `--no-open` it prints the link instead
+(`Sign in: http://127.0.0.1:53817/login#t=...`). For another link later, run `viewport-console open` in a shell with
+the same export (add `--no-open` for a link to paste elsewhere). On start
 Console reads the daemon's owner token (0600, owned by you), asks it over its local socket for a single-use offer,
 checks the offer's key against the daemon's `hello`, and redeems it. Console then holds a `controller` pairing,
 never the owner token. Node may also print an `ExperimentalWarning` for `node:sqlite`; it is harmless.
 
 ## 3. Watch a session live
 
-In a second shell (set the aliases and `VIEWPORT_HOME` again):
+In a second shell (set the aliases and the same export again):
 
 ```bash
 viewport-daemon start command --cwd "$PWD" -- npm --version
@@ -94,11 +103,11 @@ From Python, a HITL gate answered in Console: see [Answer HITL approvals](./guid
 ## 5. Clean up
 
 ```bash
-viewport-console --home ~/vpc-try down    # or Ctrl-C in its shell
+viewport-console down    # or Ctrl-C in its shell
 viewport-daemon down
 rm -rf ~/vpc-try ~/vpd-try
 ```
 
-A `--home` other than the default keeps Console's keys in files inside it, so deleting the folder removes
+A home other than the default keeps Console's keys in files inside it, so deleting the folder removes
 everything. (Older versions put them in the OS keychain; `viewport-console forget --home <dir>` removes such
 leftovers.)

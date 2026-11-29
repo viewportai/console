@@ -17,7 +17,7 @@ takes `tenant`, and tenant-scoped principals only ever see their tenants.
 |---|---|---|
 | `POST /api/v1/login {token}` | Console's `Origin`, local mode | Exchange a one-time sign-in token for a session: `{ session, user }` |
 | `POST /api/v1/logout` | | End this session |
-| `POST /api/v1/login/links` | admin | A new sign-in link: `{ url }` |
+| `POST /api/v1/login/links` | admin | A new sign-in link: `{ url }`. Needs `approve`, or the CLI's own token. In a home the local daemon does not hide from its agents, the CLI token's links sign in with read and control only: `{ url, scopes: ["read", "control"], warning }` |
 | `GET /api/v1/me` | | Who you are: role, scopes, tenants, Console's fingerprint |
 | `GET /api/v1/session` | none | Never 401: `{ signed_in, auth_mode, me? }`, where `me` is exactly what `/api/v1/me` returns. A missing or bad credential (or a proxy header without proof) is `signed_in: false`. Host and Origin are checked; signed-out probes are limited per peer address |
 | `POST /api/v1/live/ticket` | | A single-use ticket, valid 30 s: `{ ticket }` |
@@ -34,7 +34,7 @@ resumes with a `session.lagged` for the gap. Above 16 MiB the socket closes with
 |---|---|---|
 | `GET /api/v1/daemons` | | Paired daemons with connection state, runners, clock skew |
 | `POST /api/v1/daemons/preview {link}` | admin | Confirmation data: both fingerprints in groups of 4, targets. No network |
-| `POST /api/v1/daemons {link, replace?} \| {local: true}` | admin | Pair: `{ daemon, daemon_fingerprint, console_fingerprint, warnings }`. An already paired daemon is re-paired only with `replace: true` (else 409 `console.conflict`, `details.reason: "already_paired"`), because a link's role is known only after pairing; a lower role adds a warning. The preview reports `already_paired: { role }`. Failures: `console.pair_link_used` (410), `console.pair_not_confirmed` (409, try again), `console.pair_refused` (403), `console.pair_unreachable` (504), `console.pair_failed` (502, a broken handshake), `console.pair_target_forbidden` (400). A daemon's stated reason is unverified (`details.unverified`) |
+| `POST /api/v1/daemons {link, replace?} \| {local: true, unprotected_home?}` | admin | Pair: `{ daemon, daemon_fingerprint, console_fingerprint, warnings }`. An already paired daemon is re-paired only with `replace: true` (else 409 `console.conflict`, `details.reason: "already_paired"`), because a link's role is known only after pairing; a lower role adds a warning. The preview reports `already_paired: { role }`. Failures: `console.pair_link_used` (410), `console.pair_not_confirmed` (409, try again), `console.pair_refused` (403), `console.pair_unreachable` (504), `console.pair_failed` (502, a broken handshake), `console.pair_target_forbidden` (400), and for `local: true` `console.home_unprotected` (409: the daemon does not hide Console's home from its agents; `details.fix` is the export line, `unprotected_home: true` pairs anyway). A daemon's stated reason is unverified (`details.unverified`) |
 | `GET /api/v1/daemons/:daemon_id` | | One daemon |
 | `PATCH /api/v1/daemons/:daemon_id {name?, send_actor?}` | admin | Rename; send the answering person as `actor` |
 | `DELETE /api/v1/daemons/:daemon_id` | admin | Unpair: `{ left, command? }` |
@@ -60,7 +60,7 @@ Controlling or answering on a daemon also needs Console's pairing on that daemon
 | Route | Needs | Does |
 |---|---|---|
 | `GET /api/v1/sources?kind` | | Sources (configs only for admins); `console` is Console's own chain |
-| `POST /api/v1/sources` | admin | `{kind: evals, dir}`, `{kind: receipts, path \| store, anchor?}`, `{kind: hitl, name, reply_url?, protocol?}`, `{kind: hitl_store, path \| dsn}`, `{kind: trajectories, dir}`. HITL returns `console_url` (or `webhook` with `protocol: webhook`) once |
+| `POST /api/v1/sources` | admin | `{kind: evals, dir}`, `{kind: receipts, path \| store, anchor?}`, `{kind: hitl, name, reply_url?, protocol?, allow_private?}` (`reply_url` is never link-local or metadata, and private ranges need `allow_private`: else 400 `details.reason` `reply_url_forbidden` or `reply_url_private`), `{kind: hitl_store, path \| dsn}`, `{kind: trajectories, dir}`. HITL returns `console_url` (or `webhook` with `protocol: webhook`) once |
 | `DELETE /api/v1/sources/:source_id` | admin | Remove |
 | `POST /api/v1/sources/:source_id/rotate-secret` | admin | New HITL credentials |
 | `GET /api/v1/sources/:source_id/files/<path>` | | Evals results files, read-only, `Range` supported |

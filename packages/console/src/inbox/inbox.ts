@@ -12,6 +12,7 @@ import { backoff, type Clock, type ClockTimer, isoAt, isoNow } from "../clock.js
 import type { DaemonHub } from "../daemons/hub.js";
 import type { DaemonRegistry } from "../daemons/registry.js";
 import { scopeClause } from "../daemons/session-store.js";
+import { assertReplyTarget, type Lookup, type ReplyTargetOptions } from "../daemons/ssrf.js";
 import type { RequestBody } from "../daemons/transport.js";
 import { ConsoleError, isConsoleError } from "../errors.js";
 import type { IdGenerator } from "../ids.js";
@@ -54,6 +55,8 @@ export interface HitlTarget {
   protocol: "console" | "webhook";
   /** Where Reviews are POSTed (the gate's `webhooks()` path ending in the channel name). */
   reply_url?: string;
+  /** `reply_url` may point at a private or shared range. */
+  allow_private?: boolean;
   /** Standard Webhooks secret (`whsec_...`). */
   secret: string;
 }
@@ -137,6 +140,8 @@ export interface InboxOptions {
   clock: Clock;
   ids: IdGenerator;
   fetch?: typeof fetch;
+  /** Name resolution for the reply URL check before each send (tests). */
+  lookup?: Lookup;
   /** Console's Ed25519 review key (DESIGN 6.1). */
   reviewKey: () => Promise<ReviewKey>;
   random?: () => number;
@@ -615,6 +620,11 @@ export class Inbox {
   async pullHitlStatus(sourceId: string, approvalId: string): Promise<boolean> {
     const source = await this.o.sources.hitl(sourceId);
     if (source?.protocol !== "console" || !source.reply_url) return false;
+    const allowed = await assertReplyTarget(source.reply_url, this.#replyCheck(source)).then(
+      () => true,
+      () => false,
+    );
+    if (!allowed) return false;
     const payload = statusRequestPayload(approvalId);
     const headers = await ed25519WebhookHeaders(
       (await this.o.reviewKey()).privateKey,
@@ -1086,12 +1096,22 @@ export class Inbox {
     }
   }
 
+  #replyCheck(source: HitlTarget): ReplyTargetOptions {
+    return { allowPrivate: source.allow_private === true, ...(this.o.lookup ? { lookup: this.o.lookup } : {}) };
+  }
+
   async #sendHitl(row: OutboxRow): Promise<void> {
     const stored = this.#load(row.item_key)!;
     const { item } = stored;
     const source = await this.o.sources.hitl(row.target);
     if (!source?.reply_url)
       return this.#undelivered(row, { code: "console.source_unreachable", message: "The source has no reply URL." });
+    // Checked again on every attempt: the name may resolve elsewhere now than when the source was added.
+    try {
+      await assertReplyTarget(source.reply_url, this.#replyCheck(source));
+    } catch (error) {
+      return this.#undelivered(row, { code: (error as ConsoleError).code, message: (error as Error).message });
+    }
     // Same body bytes and the same message id on every attempt: the gate dedupes by `webhook-id`. The signature is
     // made fresh per attempt because it covers the timestamp, which must sit inside the 5 minute window.
     // On the console channel Console signs with its Ed25519 review key, which the gate cannot forge (DESIGN 6.1).

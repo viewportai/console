@@ -131,7 +131,8 @@ export interface LocalDaemonAccess {
   /** The daemon id `daemon.json` names, to check it belongs to the daemon that answers. */
   daemonId?: string;
   hello(): Promise<ResultDataOf<"hello">>;
-  offer(body: Omit<RequestBody<"pair.offer">, "type">): Promise<ResultDataOf<"pair.offer">>;
+  /** `console_home`: Console's realpath, for daemons that add it to their deny roots (others drop the field). */
+  offer(body: Omit<RequestBody<"pair.offer">, "type"> & { console_home?: string }): Promise<ResultDataOf<"pair.offer">>;
   close(): Promise<void>;
 }
 

@@ -4,7 +4,7 @@ import { jsonl } from "@viewportai/core/store";
 import { toTrajectory } from "@viewportai/daemon";
 import type { EventRecord, SessionEvent } from "@viewportai/daemon/protocol";
 import { type Context, Hono } from "hono";
-import { LOCAL_USER } from "../auth/auth.js";
+import { LIMITED_SIGN_IN, LOCAL_USER } from "../auth/auth.js";
 import {
   type ConsoleRole,
   type Principal,
@@ -26,6 +26,7 @@ import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
 import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
 import type { SourceInput, SourceKind } from "../sources/registry.js";
+import { unprotectedHomeMessage } from "../store/home-guard.js";
 import { plaintextSecrets } from "../store/secrets-audit.js";
 import { RunSource } from "../trajectories/store.js";
 import { utf8Length } from "../util/encoding.js";
@@ -230,8 +231,22 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       throw new ConsoleError("console.forbidden", "Minting a sign-in link needs the approve permission.", {
         details: { needs: "approve" },
       });
-    const token = await s.auth.mintSignIn();
-    return c.json({ url: `${s.config.public_url ?? new URL(c.req.url).origin}/login#t=${token}` }, 201);
+    // The CLI token is approve-equivalent only while local agents cannot read it. In a home the daemon does not hide
+    // (DESIGN 11 row 1), its links sign in without approve or admin: read and control only.
+    const capped = !p.scopes.has("approve") && !s.homeGuard.covered();
+    const token = await s.auth.mintSignIn(capped ? { scopes: LIMITED_SIGN_IN } : {});
+    return c.json(
+      {
+        url: `${s.config.public_url ?? new URL(c.req.url).origin}/login#t=${token}`,
+        ...(capped
+          ? {
+              scopes: LIMITED_SIGN_IN,
+              warning: `${unprotectedHomeMessage(s.home!)} Until then, sign-in links from the CLI give read and control only, not approve or admin.`,
+            }
+          : {}),
+      },
+      201,
+    );
   });
 
   app.post("/api/v1/live/ticket", (c) => c.json({ ticket: s.auth.issueTicket(who(c)) }, 201));
@@ -248,10 +263,10 @@ export function createApp(s: ConsoleServices): Hono<Env> {
 
   app.post("/api/v1/daemons", async (c) => {
     const p = admin(c);
-    const input = await body<{ link?: string; local?: boolean; replace?: boolean }>(c);
+    const input = await body<{ link?: string; local?: boolean; replace?: boolean; unprotected_home?: boolean }>(c);
     const result =
       input.local === true
-        ? await s.pairing.pairLocal()
+        ? await s.pairing.pairLocal({ allowUnprotectedHome: input.unprotected_home === true })
         : typeof input.link === "string"
           ? await s.pairing.pair(input.link, { replace: input.replace === true })
           : undefined;
@@ -819,6 +834,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       secrets_encrypted: s.box.encrypted && plaintext.length === 0,
       plaintext_secrets: plaintext,
       daemons_without_isolation: daemons.filter((d) => d.child_isolation === "none").map((d) => d.daemon_id),
+      home_coverage: s.homeGuard.coverage(),
       warnings: [
         ...(plaintext.length > 0
           ? [
@@ -836,6 +852,9 @@ export function createApp(s: ConsoleServices): Hono<Env> {
             (d) =>
               `${d.label ?? d.name ?? d.daemon_id} reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key. Run agents as a separate OS user or in a container.`,
           ),
+        ...(s.homeGuard.covered()
+          ? []
+          : [`${unprotectedHomeMessage(s.home!)} Until then, sign-in links from the CLI give read and control only.`]),
       ],
       checked_at: isoNow(s.clock),
     });
