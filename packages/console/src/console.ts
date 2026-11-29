@@ -183,7 +183,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
   let lock: HomeLock | undefined;
   if (options.home !== false) {
     home = resolveHome({ ...(options.home ? { home: options.home } : {}), env });
-    assertSafeHome(home, { allowUnsafeHome: options.allowUnsafeHome ?? false });
+    assertSafeHome(home, { allowUnsafeHome: options.allowUnsafeHome ?? false, env });
     ensureHome(home);
     lock = HomeLock.acquire(home);
   }
@@ -232,6 +232,11 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
           ? { daemonHome: (config.daemon.home ?? env.VIEWPORT_HOME)! }
           : {}),
       });
+    const homeGuard = new HomeGuard(home, env);
+    const isLocalDaemon = (daemonId: string) =>
+      homeGuard.isLocal(daemonId) ||
+      (!options.network &&
+        readDaemonState(localDaemonHome(config.daemon.home ?? env.VIEWPORT_HOME)).daemonId === daemonId);
     const hub = new DaemonHub({
       network,
       identity,
@@ -241,6 +246,12 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       clock,
       ...(options.random ? { random: options.random } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
+      // On every (re)connect of this machine's daemon: does it still hide Console's home? A daemon that lists its
+      // deny roots without the home marks it unprotected (no approve-capable CLI links, a warning); the connection
+      // stays up. A daemon that lists nothing leaves the current rule in place.
+      onHello: (daemonId, hello) => {
+        if (hello.child_isolation === "home" && isLocalDaemon(daemonId)) homeGuard.check(hello);
+      },
       // Only for the real network: the daemon on this machine records where it listens in daemon.json.
       ...(options.network
         ? {}
@@ -253,7 +264,6 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
             },
           }),
     });
-    const homeGuard = new HomeGuard(home, env);
     const pairing = new Pairing({
       hub,
       registry,

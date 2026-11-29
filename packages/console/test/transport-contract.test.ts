@@ -17,9 +17,6 @@ import { loadOrCreateIdentity, memoryVault } from "../src/store/identity.js";
 import { contractRunners, describeDaemonTransport } from "../src/testing/transport-contract.js";
 
 const supervisor = () => createTestSupervisor({ runners: contractRunners() });
-// The daemon dist Console builds against still allows a small action without action_digest; the round-2 daemon
-// refuses it. Drop this when the daemon pin moves to that sha (the in-process daemon already enforces it).
-const PRE_ROUND_2_DAEMON = { allowNeedsDigest: false };
 
 describeDaemonTransport(
   "inProcessDaemon",
@@ -50,7 +47,6 @@ describeDaemonTransport(
     return { transport: ClientTransport.of(client), close: () => server.close() };
   },
   supervisor,
-  PRE_ROUND_2_DAEMON,
 );
 
 describeDaemonTransport(
@@ -77,5 +73,4 @@ describeDaemonTransport(
     };
   },
   supervisor,
-  PRE_ROUND_2_DAEMON,
 );

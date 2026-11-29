@@ -21,7 +21,8 @@ Console cannot fix that from inside the same account. What it does:
   lists every secret still stored in plaintext.
 - `viewport-console doctor` says which protections are active and warns for every daemon that reports no child
   isolation.
-- Console refuses a home inside the current directory or the OS temp directory. Agents can write to both.
+- Console refuses a home inside the current directory or any temp directory the daemon lets agents write
+  (`$TMPDIR`, `/tmp` and `/private/tmp`, macOS's per-user temp dir). Agents can write to all of them.
 
 **Child isolation.** What the daemon reports in `hello` decides what Console shows:
 

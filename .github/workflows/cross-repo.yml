@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: viewportai/daemon-ci
-          ref: 2d5e209ab1bff93e682853952060ca37e9077b79
+          ref: bdb12c0220d3f541f92666f5c34e999eacac3ef1
           path: _work/m5/daemon
           ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
       # @viewportai/evals-viewer lives in the evals repo under viewer/ (on main, its default branch);

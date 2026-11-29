@@ -8,6 +8,8 @@ description: Run a daemon and Console from source, pair them, watch a session li
 - **Node 22.18 or later.** Console runs on 22.13 or later (it uses `node:sqlite`, and an older Node stops at once
   with `Console needs Node 22.13 or later for node:sqlite; you have 22.12.0`), but building it from source needs
   22.18 or later, which the build tools require.
+- **corepack on Node 25 and later.** Node 25 and later don't include corepack: run `npm install -g corepack` first,
+  or install pnpm directly. (The build tools accept Node 22.18+, 24.11+ and 26+, not 25.)
 - **From source.** Packages are not on npm/PyPI yet; install from source with the README's
   [Install](https://github.com/viewportai/console#install) steps. The commands below run from that `console/`
   checkout.
@@ -41,8 +43,22 @@ viewport-daemon up --direct 127.0.0.1:0
 #  Started the daemon (pid 13405); log /Users/you/vpd-try/daemon.log.
 #  Daemon     running (pid 13405)
 #  ID         vpd_hvlyqpmxo46vq2yhw6btocyzs3
+#  Name       Mac
+#  Version    0.32.0
+#  Home       /Users/you/vpd-try
+#  Socket     /Users/you/vpd-try/daemon.sock
 #  Direct     ws://127.0.0.1:53804/v1/connect
+#  Relay      off
+#  Isolation  home
+#  Stop sweep kernel
+#  Approvals  paired controllers only
+#  Pairing    pair over the local socket
+#  Runners    command, claude-code (unavailable: needs a login token, run `viewport-daemon claude-token`)
 ```
+
+`Isolation  home` means every agent runs in the OS sandbox, which hides the daemon's home and Console's home from it.
+Without Claude Code installed, `Runners` lists only `command`; with it installed but not logged in for sandboxed
+sessions, a warning follows that says how to log in (see step 3).
 
 `--direct 127.0.0.1:0` picks a free port, so it never collides with a daemon you already run on 7070.
 `viewport-daemon status` shows it again; Console finds it on its own.
@@ -73,9 +89,10 @@ In a second shell (set the aliases and the same export again):
 
 ```bash
 viewport-daemon start command --cwd "$PWD" -- npm --version
+#  ses_01M8KTHACK1AYWEEMSAYC0K47W
 ```
 
-The session shows up live in Console's Sessions.
+It prints the session id, and the session shows up live in Console's Sessions.
 
 Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code installed.
 Sandboxed sessions need their own login: run `claude setup-token`, then `viewport-daemon claude-token` and paste

@@ -59,6 +59,8 @@ export function unprotectedHomeMessage(home: string, verified = false): string {
 /** Tracks whether Console's home is hidden from local agents: the interim rule, then the daemon's word once known. */
 export class HomeGuard {
   #daemon: boolean | undefined;
+  #local = new Set<string>();
+  #listeners = new Set<(coverage: HomeCoverage) => void>();
 
   constructor(
     readonly home: string | null,
@@ -85,14 +87,37 @@ export class HomeGuard {
     return this.coverage() !== "unprotected";
   }
 
+  /** Whether the coverage is the local daemon's own word (`hello.isolation`), not the interim rule. */
+  verified(): boolean {
+    return this.home !== null && this.#daemon !== undefined;
+  }
+
   /** Check a local daemon's `hello`: its `isolation` roots decide when present; otherwise the interim rule. */
   check(hello: unknown): { coverage: HomeCoverage; verified: boolean } {
     if (this.home === null) return { coverage: "memory", verified: false };
     const roots = isolationRoots(hello);
     if (roots === undefined) return { coverage: this.coverage(), verified: false };
     const home = this.home;
+    const before = this.coverage();
     this.#daemon = roots.some((root) => insideRoot(home, root));
-    return { coverage: this.coverage(), verified: true };
+    const after = this.coverage();
+    if (after !== before) for (const listener of this.#listeners) listener(after);
+    return { coverage: after, verified: true };
+  }
+
+  /** Remember a daemon id as this machine's daemon (paired locally, or named by its daemon.json). */
+  noteLocal(daemonId: string): void {
+    this.#local.add(daemonId);
+  }
+
+  isLocal(daemonId: string): boolean {
+    return this.#local.has(daemonId);
+  }
+
+  /** Called when the coverage changes after a daemon's `hello` (a reconnect that no longer lists the home). */
+  onChange(listener: (coverage: HomeCoverage) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   /** The realpath Console sends a local daemon as `console_home`, so the daemon adds it to its deny roots. */

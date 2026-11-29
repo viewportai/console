@@ -84,6 +84,8 @@ You need Node 22.18 or later (`.nvmrc` names the version we use), pnpm through c
 [uv](https://docs.astral.sh/uv/) for the Python example. Console itself runs on Node 22.13 or later (the
 `node:sqlite` floor; an older Node stops and says so), but building it from source needs 22.18 or later, which the
 build tools require.
+Node 25 and later don't include corepack: run `npm install -g corepack` first, or install pnpm directly. (The
+build tools accept Node 22.18+, 24.11+ and 26+, not 25.)
 
 Console builds against its sibling packages from source. **The sibling repos (core, hitl, evals, daemon-ci) are
 private for now, so building from source currently needs read access to them.** Check out these side by side, each at the commit Console is tested with (the same pins
@@ -92,9 +94,9 @@ as CI):
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
-| `core/` | viewportai/core | `f8e4f07cec9e` |
-| `hitl/` | viewportai/hitl | `0ca6bef8043f` |
-| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `2d5e209ab1bf` |
+| `core/` | viewportai/core | `bdfe65001e2f` |
+| `hitl/` | viewportai/hitl | `6beecb00a3ca` |
+| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `bdb12c0220d3` |
 | `evals/` | viewportai/evals | `0553de7ed996` (the web UI links `evals/viewer`) |
 
 To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
@@ -105,9 +107,9 @@ Clone them into one folder, then build each sibling first (`.github/workflows/ci
 ```bash
 mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
-git clone git@github.com:viewportai/core.git && git -C core checkout f8e4f07cec9e
-git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 0ca6bef8043f
-git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout 2d5e209ab1bf
+git clone git@github.com:viewportai/core.git && git -C core checkout bdfe65001e2f
+git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 6beecb00a3ca
+git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout bdb12c0220d3
 git clone git@github.com:viewportai/evals.git && git -C evals checkout 0553de7ed996
 
 (cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
@@ -180,14 +182,15 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
 
    ```bash
    export VIEWPORT_HOME=~/vpd-try VIEWPORT_CONSOLE_HOME=~/vpc-try
-   viewport-daemon up --direct 127.0.0.1:0     # prints "Direct  ws://127.0.0.1:<port>/v1/connect"
+   viewport-daemon up --direct 127.0.0.1:0     # prints its status, incl. "Direct     ws://127.0.0.1:<port>/v1/connect"
    viewport-console serve --port 0             # prints its URL; opens the browser; "Paired this machine's daemon ..."
    # in a second shell, with the aliases and the same export:
-   viewport-daemon start command --cwd "$PWD" -- npm --version
+   viewport-daemon start command --cwd "$PWD" -- npm --version   # prints the session id (ses_...)
    ```
 
-   `viewport-daemon status` shows the daemon's port again; Console finds it on its own. Clean up with
-   `viewport-console down`, `viewport-daemon down` and `rm -rf ~/vpc-try ~/vpd-try`. The
+   `viewport-daemon status` shows the daemon's port again, and `Isolation  home` (agents run in the OS sandbox);
+   Console finds the port on its own. Clean up with `viewport-console down`, `viewport-daemon down` and
+   `rm -rf ~/vpc-try ~/vpd-try`. The
    [docs quickstart](docs/quickstart.mdx) walks through this step by step.
 
    Optional, for a coding agent: `viewport-daemon start claude-code "fix the failing test"` needs Claude Code

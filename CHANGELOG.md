@@ -10,8 +10,8 @@ The first version of Viewport Console. Nothing is published yet.
 ### Added
 
 - **Server and home.** `createConsole()` and `viewport-console serve`: a SQLite home (WAL, migrations, an
-  OS-released exclusive lock, refused inside the working directory or the temp dir), secrets sealed under
-  `VIEWPORT_CONSOLE_ENCRYPTION_KEY`, the identity and review key in the OS keychain when there is one,
+  OS-released exclusive lock, refused inside the working directory or any temp dir agents can write), secrets
+  sealed under `VIEWPORT_CONSOLE_ENCRYPTION_KEY`, the identity and review key in the OS keychain when there is one,
   `console.yaml` provisioning, `viewport-console doctor`.
 - **Daemons.** Pairing by link over Direct or Relay and with the daemon on this machine, with fingerprints compared
   in groups of four, an SSRF guard on every dial, and ambiguous outcomes verified rather than assumed. A hub with a
@@ -35,3 +35,19 @@ The first version of Viewport Console. Nothing is published yet.
   receipts, daemons, pairing and settings, under a strict CSP with Trusted Types.
 - **Examples and docs.** Seven keyless TypeScript examples and one Python example (a HITL gate answered in Console),
   all run by `make examples`; fourteen documentation pages under `docs/`.
+
+
+### Known limits
+
+- **No container image yet.** `ghcr.io/viewportai/console` is planned. Run Console from source, on the host or in
+  a container you build ([self-host guide](docs/guides/self-host-docker.mdx)).
+- **No Postgres trajectory store.** Point Console at a JSONL trajectory store directory instead.
+- **Identity rotation is manual.** Rotating Console's key means pairing every daemon again; `viewport-console
+  identity rotate` explains this rather than doing it.
+- **Passkeys are planned.** Sign in with a local link, or through a proxy mode, for now.
+- **Running the TypeScript examples by hand on Node 22.13 to 22.17** needs `node --experimental-strip-types`;
+  Node 22.18 or later runs them as is, and `make examples` adds the flag itself.
+- **Interrupt depends on the program in the terminal.** Interrupt sends Ctrl-C through the session's PTY, so what
+  stops depends on the shell and program running there (macOS's bundled bash 3.2 behaves differently from newer
+  shells). Use stop to end a session for certain.
+- Security-relevant limits are listed in [SECURITY.md](SECURITY.md#known-limits).

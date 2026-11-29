@@ -14,7 +14,7 @@ import {
   serializeKeyIdentity,
 } from "../src/pairing/keys.js";
 import { Database } from "../src/store/db.js";
-import { assertSafeHome, ensureHome, HomeLock, readPrivateFile, resolveHome } from "../src/store/home.js";
+import { assertSafeHome, ensureHome, HomeLock, readPrivateFile, resolveHome, tempRoots } from "../src/store/home.js";
 import { fileVault, loadOrCreateIdentity, memoryVault, rotateIdentity } from "../src/store/identity.js";
 import { secretBox } from "../src/store/secrets.js";
 
@@ -75,6 +75,14 @@ describe("home", () => {
     expect(() => assertSafeHome(path.join(other, "link", "home"), { cwd })).toThrow(/current working directory/);
     expect(() => assertSafeHome(path.join(other, "home"), { cwd })).not.toThrow();
     expect(() => assertSafeHome(path.join(cwd, "x"), { cwd, allowUnsafeHome: true })).not.toThrow();
+    // Every temp root the daemon lets agents write (its tempRoots): /tmp, /private/tmp on macOS, $TMPDIR.
+    expect(() => assertSafeHome("/tmp/vpc-x", { cwd })).toThrow(/temp directory/);
+    expect(() => assertSafeHome("/private/tmp/vpc-x", { cwd, platform: "darwin" })).toThrow(/temp directory/);
+    const fakeTmp = path.join(other, "tmpdir");
+    expect(() => assertSafeHome(path.join(fakeTmp, "h"), { cwd, env: { TMPDIR: fakeTmp } })).toThrow(/temp directory/);
+    expect(() => assertSafeHome(path.join(fakeTmp, "h"), { cwd, env: {} })).not.toThrow();
+    expect(tempRoots("darwin", {})).toEqual(expect.arrayContaining(["/tmp", "/private/tmp"]));
+    expect(tempRoots("linux", {})).not.toContain("/private/tmp");
   });
 
   it("creates the home 0700 and tightens a loose one", () => {

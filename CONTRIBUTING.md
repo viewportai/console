@@ -16,7 +16,8 @@ cite its sections (`DESIGN 4.2`). A change of behavior updates the section it to
 Requirements: Node 22.18 or later (`.nvmrc` names the version we use), pnpm through corepack, and
 [uv](https://docs.astral.sh/uv/) for the Python example. Console runs on 22.13 or later (the `node:sqlite` floor, which
 `engines` and the CLI check enforce, and CI tests), but building from source needs 22.18 or later, which the build
-tools (tsup) require.
+tools (tsup) require. Node 25 and later don't include corepack: run `npm install -g corepack` first, or install pnpm
+directly. tsup accepts Node 22.18+, 24.11+ and 26+, not 25; CI tests 22.13, 24 and 26.
 
 Console builds against its sibling packages' checkouts side by side. The README's
 [Install](README.md#install) section lists the layout and the build commands; `.github/workflows/ci.yml` runs the

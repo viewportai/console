@@ -12,7 +12,7 @@ import { backoff, type Clock, type ClockTimer, isoAt, isoNow } from "../clock.js
 import type { DaemonHub } from "../daemons/hub.js";
 import type { DaemonRegistry } from "../daemons/registry.js";
 import { scopeClause } from "../daemons/session-store.js";
-import { assertReplyTarget, type Lookup, type ReplyTargetOptions } from "../daemons/ssrf.js";
+import { assertReplyTarget, type Lookup, pinnedReplyFetch, type ReplyTargetOptions } from "../daemons/ssrf.js";
 import type { RequestBody } from "../daemons/transport.js";
 import { ConsoleError, isConsoleError } from "../errors.js";
 import type { IdGenerator } from "../ids.js";
@@ -620,11 +620,8 @@ export class Inbox {
   async pullHitlStatus(sourceId: string, approvalId: string): Promise<boolean> {
     const source = await this.o.sources.hitl(sourceId);
     if (source?.protocol !== "console" || !source.reply_url) return false;
-    const allowed = await assertReplyTarget(source.reply_url, this.#replyCheck(source)).then(
-      () => true,
-      () => false,
-    );
-    if (!allowed) return false;
+    const send = await this.#replyFetch(source).catch(() => undefined);
+    if (!send) return false;
     const payload = statusRequestPayload(approvalId);
     const headers = await ed25519WebhookHeaders(
       (await this.o.reviewKey()).privateKey,
@@ -634,7 +631,7 @@ export class Inbox {
     );
     let response: Response;
     try {
-      response = await (this.o.fetch ?? fetch)(`${source.reply_url}/approvals/${encodeURIComponent(approvalId)}`, {
+      response = await send(`${source.reply_url}/approvals/${encodeURIComponent(approvalId)}`, {
         method: "GET",
         headers,
         redirect: "error",
@@ -1100,15 +1097,26 @@ export class Inbox {
     return { allowPrivate: source.allow_private === true, ...(this.o.lookup ? { lookup: this.o.lookup } : {}) };
   }
 
+  /**
+   * How to reach a gate. By default a fetch pinned to the address it checked (resolved once per send, no DNS
+   * rebinding). An injected fetch (tests, hosts) cannot be pinned, so its target is checked just before the send.
+   */
+  async #replyFetch(source: HitlTarget): Promise<typeof fetch> {
+    if (!this.o.fetch) return pinnedReplyFetch(this.#replyCheck(source));
+    await assertReplyTarget(source.reply_url!, this.#replyCheck(source));
+    return this.o.fetch;
+  }
+
   async #sendHitl(row: OutboxRow): Promise<void> {
     const stored = this.#load(row.item_key)!;
     const { item } = stored;
     const source = await this.o.sources.hitl(row.target);
     if (!source?.reply_url)
       return this.#undelivered(row, { code: "console.source_unreachable", message: "The source has no reply URL." });
-    // Checked again on every attempt: the name may resolve elsewhere now than when the source was added.
+    // Checked again on every attempt, at the address actually dialed: the name may resolve elsewhere now.
+    let send: typeof fetch;
     try {
-      await assertReplyTarget(source.reply_url, this.#replyCheck(source));
+      send = await this.#replyFetch(source);
     } catch (error) {
       return this.#undelivered(row, { code: (error as ConsoleError).code, message: (error as Error).message });
     }
@@ -1122,13 +1130,16 @@ export class Inbox {
         : await standardWebhookHeaders(source.secret, row.id, nowS, row.body);
     let response: Response;
     try {
-      response = await (this.o.fetch ?? fetch)(source.reply_url, {
+      response = await send(source.reply_url, {
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
         body: row.body,
         redirect: "error",
       });
     } catch (error) {
+      // A forbidden address is final; anything else (no answer, a name that does not resolve) is retried.
+      if (isConsoleError(error, "console.invalid_request"))
+        return this.#undelivered(row, { code: error.code, message: error.message });
       return this.#retry(row, {
         code: "console.source_unreachable",
         message: String((error as Error).message ?? error),

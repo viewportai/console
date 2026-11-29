@@ -20,6 +20,40 @@ describe("inbox: daemon approvals end to end", () => {
     expect((await (await cam.inbox.get(item.key)).approve()).outcome).toBe("decided");
   });
 
+  it("refuses an answer to a truncated action while its full args are still loading (the digest binds, it does not show)", async () => {
+    await using tc = await createTestConsole();
+    // approval.get does not come back: the full action is never fetched or verified.
+    const hub = tc.app.services.hub as unknown as { approvalAction: (...a: unknown[]) => Promise<unknown> };
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const original = hub.approvalAction.bind(hub);
+    hub.approvalAction = async (...args: unknown[]) => {
+      await held;
+      return original(...args);
+    };
+    const daemon = await tc.pairDaemon(
+      createTestSupervisor({ runners: [gated("big", { content: "x".repeat(20_000) })] }),
+    );
+    await daemon.start("big");
+    await expect(tc.inbox).toHaveItem({ answerable: false });
+    const item = tc.inbox.items()[0]!;
+    // The session's SessionInfo blanked the args (2 KiB or more): nothing partial is shown or answerable.
+    expect(item.action.args).toEqual({});
+    expect(item.args_fetched).toBeUndefined();
+    expect(item.blocked).toMatchObject({ code: "loading" });
+    const cam = await tc.as("cam", "controller");
+    await expect(cam.inbox.answer(item.key, { answer: "approve", digest: item.digest })).rejects.toMatchObject({
+      code: "console.not_answerable",
+      status: 409,
+      details: { blocked: "loading" },
+    });
+    // Once approval.get returns and verifies against the digest, the full args show and it can be answered.
+    release();
+    await expect(tc.inbox).toHaveItem({ args_fetched: true, answerable: true });
+    expect(((await cam.inbox.get(item.key)).action.args as { content: string }).content).toHaveLength(20_000);
+    expect((await (await cam.inbox.get(item.key)).approve()).outcome).toBe("decided");
+  });
+
   it("shows every approval of a session with more than 8 open", async () => {
     await using tc = await createTestConsole();
     const daemon = await tc.pairDaemon(createTestSupervisor({ runners: [burstRunner("burst", 10)] }));

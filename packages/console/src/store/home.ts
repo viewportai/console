@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +15,40 @@ export interface HomeOptions {
   cwd?: string;
   /** Tests only: skip the cwd and temp-dir refusal. */
   allowUnsafeHome?: boolean;
+  /** Tests only: the platform whose temp roots apply. Default `process.platform`. */
+  platform?: NodeJS.Platform;
+}
+
+let darwinTemp: string | null | undefined;
+/** macOS's per-user temp dir (`/var/folders/.../T/`). Only an answer is cached, as the daemon does. */
+function darwinUserTemp(): string | undefined {
+  if (darwinTemp === undefined) {
+    const r = spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8", timeout: 10_000 });
+    if (r.error || r.status !== 0) return undefined;
+    const out = r.stdout.trim();
+    darwinTemp = out && path.isAbsolute(out) ? out : null;
+  }
+  return darwinTemp ?? undefined;
+}
+
+/**
+ * Every temp root the daemon lets agent children write (mirrors the daemon's `tempRoots`, sandbox/paths.ts):
+ * `os.tmpdir()`, `$TMPDIR`, `/tmp` (with `/private/tmp`, its real path on macOS), and macOS's per-user temp dir.
+ */
+export function tempRoots(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string[] {
+  const roots = [os.tmpdir()];
+  if (env.TMPDIR && path.isAbsolute(env.TMPDIR)) roots.push(env.TMPDIR);
+  if (process.env.TMPDIR && path.isAbsolute(process.env.TMPDIR)) roots.push(process.env.TMPDIR);
+  if (platform !== "win32") roots.push("/tmp");
+  if (platform === "darwin") {
+    roots.push("/private/tmp");
+    const user = process.platform === "darwin" ? darwinUserTemp() : undefined;
+    if (user) roots.push(user);
+  }
+  return [...new Set(roots)];
 }
 
 /** `--home` > `VIEWPORT_CONSOLE_HOME` > `~/.viewport/console`. */
@@ -50,17 +85,20 @@ const isInside = (child: string, parent: string): boolean => {
 
 /**
  * Refuse a home that agent children can write even when the daemon enforces child isolation: inside the current
- * working directory or the OS temp dir
+ * working directory or any temp root the daemon treats as writable
  * (wire 7: children write only to their cwd, temp and their runner's state dir).
  */
 export function assertSafeHome(home: string, options: HomeOptions = {}): void {
   if (options.allowUnsafeHome) return;
   const real = realpathDeep(home);
   const cwd = realpathOrSelf(options.cwd ?? process.cwd());
-  const temp = realpathOrSelf(os.tmpdir());
   const unsafe: [string, string][] = [
     [cwd, "the current working directory"],
-    [temp, "the OS temp directory"],
+    ...[
+      ...new Set(
+        tempRoots(options.platform, options.env ?? process.env).flatMap((t) => [path.resolve(t), realpathOrSelf(t)]),
+      ),
+    ].map((t): [string, string] => [t, "a temp directory"]),
   ];
   for (const [dir, what] of unsafe) {
     if (isInside(real, dir)) {

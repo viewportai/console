@@ -241,7 +241,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
         ...(capped
           ? {
               scopes: LIMITED_SIGN_IN,
-              warning: `${unprotectedHomeMessage(s.home!)} Until then, sign-in links from the CLI give read and control only, not approve or admin.`,
+              warning: `${unprotectedHomeMessage(s.home!, s.homeGuard.verified())} Until then, sign-in links from the CLI give read and control only, not approve or admin.`,
             }
           : {}),
       },
@@ -854,7 +854,9 @@ export function createApp(s: ConsoleServices): Hono<Env> {
           ),
         ...(s.homeGuard.covered()
           ? []
-          : [`${unprotectedHomeMessage(s.home!)} Until then, sign-in links from the CLI give read and control only.`]),
+          : [
+              `${unprotectedHomeMessage(s.home!, s.homeGuard.verified())} Until then, sign-in links from the CLI give read and control only.`,
+            ]),
       ],
       checked_at: isoNow(s.clock),
     });

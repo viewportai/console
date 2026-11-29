@@ -320,6 +320,7 @@ export class Pairing {
               "This daemon reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key, and act as Console.",
             ]
           : [];
+      this.o.homeGuard?.noteLocal(hello.daemon.id);
       // A daemon that isolates its children hides only the homes it knows: Console's must be one of them.
       const guard = hello.child_isolation === "home" ? this.o.homeGuard : undefined;
       const homeCheck = guard?.check(hello);
@@ -340,7 +341,7 @@ export class Pairing {
       // if the daemon was started with the same variable, which Console cannot see.
       if (homeCheck && !homeCheck.verified && homeCheck.coverage === "env")
         homeWarning.push(
-          `This daemon does not list the paths it hides from its agents (an older daemon), so Console assumes it was started with the same VIEWPORT_CONSOLE_HOME (${guard!.home}). If it was not, agents can read Console's keys: restart it from a shell with \`${exportLine(guard!.home!)}\`.`,
+          `This daemon's hello has no isolation list (the paths it hides from its agents), so Console cannot check that it hides ${guard!.home}; it assumes the daemon was started with the same VIEWPORT_CONSOLE_HOME. If it was not, agents can read Console's keys: restart the daemon from a shell with \`${exportLine(guard!.home!)}\`.`,
         );
       const recheckAfterOffer = homeCheck?.verified === true && homeCheck.coverage === "unprotected";
       // On start (`keep`): a daemon already paired with this Console and answering keeps its pairing and paired_at.

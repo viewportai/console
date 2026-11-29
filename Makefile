@@ -1,6 +1,10 @@
 # One task interface: `make check` runs everything CI runs, in order (see CONTRIBUTING.md).
 # Console needs Node >= 22.13 (unflagged node:sqlite). `.nvmrc` names the version CI and local runs use.
-PNPM := corepack pnpm
+# pnpm through corepack when it is there, else pnpm on PATH (Node 25 and later ship without corepack).
+PNPM := $(shell if command -v corepack >/dev/null 2>&1; then echo corepack pnpm; elif command -v pnpm >/dev/null 2>&1; then echo pnpm; fi)
+ifeq ($(PNPM),)
+PNPM = sh -c 'echo "Install pnpm, or run \`npm install -g corepack\` first." >&2; exit 1' --
+endif
 PKG := packages/console
 WEB := packages/web
 # Maintainers only: the Viewport website checkout whose src/ui the web UI vendors (DESIGN 10), read with

@@ -55,7 +55,10 @@ async def approve_in_console(base: str) -> None:
     login = await asyncio.to_thread(http, "POST", f"{base}/api/v1/login", {"token": token}, {"origin": base})
     auth = {"authorization": f"Bearer {login['session']}", "origin": base}
     items: list[dict[str, Any]] = []
+    deadline = asyncio.get_running_loop().time() + 20  # never hang `make examples`
     while not items:
+        if asyncio.get_running_loop().time() > deadline:
+            raise TimeoutError("No pending approval reached Console's inbox within 20 s")
         items = (await asyncio.to_thread(http, "GET", f"{base}/api/v1/inbox?status=pending", None, auth))["items"]
         await asyncio.sleep(0.1)
     item = items[0]

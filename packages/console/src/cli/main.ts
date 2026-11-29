@@ -449,6 +449,13 @@ async function serve(home: string, flags: Flags, io: CliIO): Promise<number> {
       io.err(
         `warning: ${refusedHome ? "" : `${unprotectedHomeMessage(home)} `}Until then, sign-in links from the CLI give read and control only.`,
       );
+    // Later, a reconnect of this machine's daemon that no longer hides the home says so here too.
+    app.services.homeGuard.onChange((coverage) => {
+      if (coverage === "unprotected")
+        io.err(
+          `warning: ${unprotectedHomeMessage(home, true)} Until then, sign-in links from the CLI give read and control only.`,
+        );
+    });
     if (flags.sources) {
       const evals = path.join(io.cwd, ".viewport", "evals", "runs");
       const receipts = path.join(io.cwd, ".viewport", "receipts.jsonl");

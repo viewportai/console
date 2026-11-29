@@ -120,7 +120,7 @@ describe("pairing the local daemon from an unprotected home", () => {
     try {
       const paired = await app.daemons.pairLocal({ keep: true });
       // The in-process daemon lists no deny roots (an older daemon): Console says what it assumes.
-      expect(paired.warnings.join(" ")).toMatch(/assumes it was started with the same VIEWPORT_CONSOLE_HOME/);
+      expect(paired.warnings.join(" ")).toMatch(/assumes the daemon was started with the same VIEWPORT_CONSOLE_HOME/);
     } finally {
       await app.close();
       await daemon.close();
@@ -140,18 +140,6 @@ describe("pairing the local daemon from an unprotected home", () => {
     }
   });
 });
-
-/** Daemon 9f3f427 takes `console_home` in a local offer and lists `hello.isolation`; older dists do neither. */
-const daemonTakesConsoleHome = (() => {
-  try {
-    const dir = new URL("../node_modules/@viewportai/daemon/dist/", import.meta.url);
-    return fs
-      .readdirSync(dir)
-      .some((f) => f.endsWith(".js") && fs.readFileSync(new URL(f, dir), "utf8").includes("console_home"));
-  } catch {
-    return false;
-  }
-})();
 
 describe("a daemon that lists its deny roots (daemon 9f3f427: console_home, hello.isolation)", () => {
   /** A real daemon with a stubbed working sandbox backend, so `child_isolation: "home"` on every platform. */
@@ -175,46 +163,43 @@ describe("a daemon that lists its deny roots (daemon 9f3f427: console_home, hell
       config: { daemon: { home: daemonHome, local_direct_url: directUrl } },
     });
 
-  it.skipIf(!daemonTakesConsoleHome)(
-    "sends Console's home in the offer, so the daemon hides it and the pair succeeds from a bare --home",
-    async () => {
-      const { daemonHome, supervisor, server } = await realDaemon();
-      const home = fs.realpathSync(scratch(".vpc-try-"));
-      let app = await consoleOn(home, daemonHome, server.directUrl!);
-      try {
-        expect(app.services.homeGuard.coverage()).toBe("unprotected");
-        const paired = await app.daemons.pairLocal();
-        expect(paired.warnings.join(" ")).not.toMatch(/VIEWPORT_CONSOLE_HOME/);
-        expect(supervisor.sandbox.denied).toContain(home);
-        expect(app.services.homeGuard.coverage()).toBe("daemon");
-        // Covered now, so the CLI token's links are full again.
-        const { LOCAL_CLI_CREATOR } = await import("../src/auth/auth.js");
-        const cli = (
-          await app.services.auth.createToken("cli", ["read", "control", "admin"], { createdBy: LOCAL_CLI_CREATOR })
-        ).token;
-        const minted = await app.fetch(
-          new Request("http://127.0.0.1:7071/api/v1/login/links", {
-            method: "POST",
-            headers: { authorization: `Bearer ${cli}` },
-          }),
-        );
-        expect(((await minted.json()) as { scopes?: string[] }).scopes).toBeUndefined();
-      } finally {
-        await app.close();
-      }
-      // Next start: the daemon remembers the home, so the working pairing is kept.
-      app = await consoleOn(home, daemonHome, server.directUrl!);
-      try {
-        const kept = await app.daemons.pairLocal({ keep: true });
-        expect(kept.kept).toBe(true);
-        expect(app.services.homeGuard.coverage()).toBe("daemon");
-      } finally {
-        await app.close();
-        await server.close();
-        await supervisor.close();
-      }
-    },
-  );
+  it("sends Console's home in the offer, so the daemon hides it and the pair succeeds from a bare --home", async () => {
+    const { daemonHome, supervisor, server } = await realDaemon();
+    const home = fs.realpathSync(scratch(".vpc-try-"));
+    let app = await consoleOn(home, daemonHome, server.directUrl!);
+    try {
+      expect(app.services.homeGuard.coverage()).toBe("unprotected");
+      const paired = await app.daemons.pairLocal();
+      expect(paired.warnings.join(" ")).not.toMatch(/VIEWPORT_CONSOLE_HOME/);
+      expect(supervisor.sandbox.denied).toContain(home);
+      expect(app.services.homeGuard.coverage()).toBe("daemon");
+      // Covered now, so the CLI token's links are full again.
+      const { LOCAL_CLI_CREATOR } = await import("../src/auth/auth.js");
+      const cli = (
+        await app.services.auth.createToken("cli", ["read", "control", "admin"], { createdBy: LOCAL_CLI_CREATOR })
+      ).token;
+      const minted = await app.fetch(
+        new Request("http://127.0.0.1:7071/api/v1/login/links", {
+          method: "POST",
+          headers: { authorization: `Bearer ${cli}` },
+        }),
+      );
+      expect(((await minted.json()) as { scopes?: string[] }).scopes).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+    // Next start: the daemon remembers the home, so the working pairing is kept.
+    app = await consoleOn(home, daemonHome, server.directUrl!);
+    try {
+      const kept = await app.daemons.pairLocal({ keep: true });
+      expect(kept.kept).toBe(true);
+      expect(app.services.homeGuard.coverage()).toBe("daemon");
+    } finally {
+      await app.close();
+      await server.close();
+      await supervisor.close();
+    }
+  });
 
   it("an older daemon (no hello.isolation) gets the interim rule: refused bare, a warning with $VIEWPORT_CONSOLE_HOME", async () => {
     const { daemonHome, supervisor, server } = await realDaemon();
@@ -255,12 +240,91 @@ describe("a daemon that lists its deny roots (daemon 9f3f427: console_home, hell
     app = await older({ VIEWPORT_CONSOLE_HOME: home });
     try {
       const paired = await app.daemons.pairLocal();
-      expect(paired.warnings.join(" ")).toMatch(/does not list the paths it hides/);
-      expect(app.services.homeGuard.coverage()).toBe("env");
+      expect(paired.warnings.join(" ")).toMatch(/hello has no isolation list/);
+      // The offer still carried console_home, so the hub's own connection (not simulated) may verify it at once.
+      expect(["env", "daemon"]).toContain(app.services.homeGuard.coverage());
     } finally {
       await app.close();
       await server.close();
       await supervisor.close();
+    }
+  });
+});
+
+describe("every reconnect of this machine's daemon checks hello.isolation", () => {
+  it("marks the home unprotected when a reconnect drops it, without disconnecting", async () => {
+    const home = fs.realpathSync(scratch(".vpc-try-"));
+    const network = inProcessNetwork();
+    // The options object stays the daemon's: changing `isolation` changes what its next hello lists.
+    const opts: { name: string; isolation?: string[] } = { name: "here", isolation: [home] };
+    const daemon = inProcessDaemon(createTestSupervisor({ runners: [] }), opts);
+    await network.add(daemon);
+    network.setLocal(daemon);
+    const app = await createConsole({
+      home,
+      env: { VIEWPORT_CONSOLE_HOME: home },
+      network,
+      identityVault: memoryVault(),
+      webRoot: false,
+    });
+    const changes: string[] = [];
+    try {
+      const paired = await app.daemons.pairLocal();
+      const id = paired.daemon.daemon_id;
+      expect(app.services.homeGuard.coverage()).toBe("daemon");
+      app.services.homeGuard.onChange((c) => changes.push(c));
+      const { LOCAL_CLI_CREATOR } = await import("../src/auth/auth.js");
+      const cli = (
+        await app.services.auth.createToken("cli", ["read", "control", "admin"], { createdBy: LOCAL_CLI_CREATOR })
+      ).token;
+      const call = (pathname: string, init: RequestInit = {}) =>
+        app.fetch(
+          new Request(`http://127.0.0.1:7071${pathname}`, {
+            ...init,
+            headers: { authorization: `Bearer ${cli}`, ...(init.headers ?? {}) },
+          }),
+        );
+      const scopesOfLink = async () =>
+        ((await (await call("/api/v1/login/links", { method: "POST" })).json()) as { scopes?: string[] }).scopes;
+      expect(await scopesOfLink()).toBeUndefined();
+      // The daemon restarts: its channels drop and Console connects again.
+      const bounce = async () => {
+        daemon.faults.drop();
+        await until(() => (app.services.hub.isOnline(id) ? undefined : true));
+        await app.services.hub.reconnect(id);
+        await until(() => (app.services.hub.isOnline(id) ? true : undefined));
+      };
+
+      // The daemon restarts without the home in its deny roots.
+      opts.isolation = [path.join(os.homedir(), ".viewport", "console")];
+      await bounce();
+      await until(() => (app.services.homeGuard.coverage() === "unprotected" ? true : undefined));
+      expect(changes).toEqual(["unprotected"]);
+      expect(app.services.hub.isOnline(id)).toBe(true);
+      expect(await scopesOfLink()).toEqual(["read", "control"]);
+      const admin = (await app.services.auth.createToken("adm", ["read", "admin"], { createdBy: "t" })).token;
+      const doctor = (await (
+        await app.fetch(
+          new Request("http://127.0.0.1:7071/api/v1/doctor", { headers: { authorization: `Bearer ${admin}` } }),
+        )
+      ).json()) as { warnings: string[]; home_coverage: string };
+      expect(doctor.home_coverage).toBe("unprotected");
+      expect(doctor.warnings.join(" ")).toMatch(/not in the daemon's read-deny roots/);
+
+      // A reconnect that lists nothing (an older daemon) keeps the last word: still unprotected.
+      opts.isolation = undefined;
+      await bounce();
+      expect(app.services.hub.isOnline(id)).toBe(true);
+      expect(app.services.homeGuard.coverage()).toBe("unprotected");
+
+      // Listed again: covered again.
+      opts.isolation = [home];
+      await bounce();
+      await until(() => (app.services.homeGuard.coverage() === "daemon" ? true : undefined));
+      expect(changes).toEqual(["unprotected", "daemon"]);
+    } finally {
+      await app.close();
+      await daemon.close();
     }
   });
 });

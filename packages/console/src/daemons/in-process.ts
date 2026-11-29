@@ -159,6 +159,8 @@ export interface InProcessDaemonOptions {
   version?: string;
   /** What `hello` reports (wire 7). Default `home`. */
   childIsolation?: "home" | "none";
+  /** `hello.isolation`: the read-deny roots it lists. Default: none listed (an older daemon). Mutable in tests. */
+  isolation?: string[];
   /** `pair --confirm`: decide whether to admit a pairing viewer (wire 5.3). Default: admit. */
   confirm?: (peer: { peer_id: string; name?: string }) => boolean | Promise<boolean>;
   /** `local_pairing: false` makes `pair.offer` over the local socket fail with `daemon.forbidden`. */
@@ -522,6 +524,7 @@ class InProcessDaemonImpl implements InProcessDaemon, InProcessEndpoint {
             role: channel.role,
             runners: await s.runners(),
             child_isolation: this.options.childIsolation ?? "home",
+            ...(this.options.isolation ? { isolation: this.options.isolation } : {}),
           },
         };
       }

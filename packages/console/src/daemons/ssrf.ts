@@ -135,19 +135,20 @@ export interface ReplyTargetOptions {
  * `console.invalid_request` with `details.reason: "reply_url_forbidden"`.
  */
 export async function assertReplyTarget(url: string, options: ReplyTargetOptions = {}): Promise<void> {
-  const parsed = new URL(url);
-  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  if (net.isIP(host)) return checkReplyAddresses([host], options);
   let addresses: string[];
-  if (net.isIP(host)) addresses = [host];
-  else {
-    try {
-      addresses = await (options.lookup ?? defaultLookup)(host);
-    } catch {
-      // A name that does not resolve reaches nothing: registration may come before the gate is up, and a delivery
-      // to it simply fails and is retried.
-      return;
-    }
+  try {
+    addresses = await (options.lookup ?? defaultLookup)(host);
+  } catch {
+    // Registration may come before the gate is up: a name that does not resolve is accepted here and fails at send
+    // time, where the pinned send resolves it again.
+    return;
   }
+  checkReplyAddresses(addresses, options);
+}
+
+function checkReplyAddresses(addresses: readonly string[], options: ReplyTargetOptions): void {
   for (const address of addresses) {
     const why = forbiddenAddress(address);
     if (why)
@@ -162,4 +163,85 @@ export async function assertReplyTarget(url: string, options: ReplyTargetOptions
         { details: { reason: "reply_url_private", address } },
       );
   }
+}
+
+/**
+ * A fetch for HITL reply URLs that connects only to an address it checked (no DNS rebinding between the check and
+ * the connect). The socket's own `lookup` resolves the name once, checks every address with the reply-URL rules, and
+ * hands back the first; Host and TLS SNI stay the URL's name. Redirects are refused, as with `redirect: "error"`. A
+ * name that does not resolve fails the send with `console.source_unreachable`.
+ */
+export function pinnedReplyFetch(options: ReplyTargetOptions = {}): typeof fetch {
+  const lookup = options.lookup ?? defaultLookup;
+  return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.protocol !== "http:" && url.protocol !== "https:")
+      throw new ConsoleError("console.invalid_request", "reply_url must be http or https.");
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const pinned = async (): Promise<string> => {
+      let addresses: string[];
+      if (net.isIP(host)) addresses = [host];
+      else {
+        try {
+          addresses = await lookup(host);
+        } catch {
+          addresses = [];
+        }
+        if (addresses.length === 0)
+          throw new ConsoleError("console.source_unreachable", `The reply URL's host ${host} did not resolve.`);
+      }
+      checkReplyAddresses(addresses, options);
+      return addresses[0]!;
+    };
+    const address = await pinned();
+    const body = init.body === undefined || init.body === null ? undefined : String(init.body);
+    const headers = new Headers(init.headers);
+    if (body !== undefined && !headers.has("content-length"))
+      headers.set("content-length", String(Buffer.byteLength(body)));
+    const mod = url.protocol === "https:" ? await import("node:https") : await import("node:http");
+    return await new Promise<Response>((resolve, reject) => {
+      const request = mod.request(
+        {
+          protocol: url.protocol,
+          hostname: host,
+          port: url.port || undefined,
+          path: `${url.pathname}${url.search}`,
+          method: init.method ?? "GET",
+          headers: { ...Object.fromEntries(headers), host: url.host },
+          ...(url.protocol === "https:" && !net.isIP(host) ? { servername: host } : {}),
+          // The connection goes to the address checked above, never to a second resolution.
+          lookup: ((_name: string, opts: { all?: boolean }, cb: (...args: unknown[]) => void) => {
+            const family = net.isIP(address);
+            if (opts?.all) cb(null, [{ address, family }]);
+            else cb(null, address, family);
+          }) as never,
+          timeout: 30_000,
+        },
+        (response) => {
+          const status = response.statusCode ?? 0;
+          if (status >= 300 && status < 400) {
+            response.resume();
+            reject(new TypeError(`fetch failed: the reply URL redirected (${status}); redirects are refused`));
+            return;
+          }
+          const chunks: Buffer[] = [];
+          response.on("data", (c: Buffer) => chunks.push(c));
+          response.on("error", reject);
+          response.on("end", () => {
+            const out = new Headers();
+            for (const [k, v] of Object.entries(response.headers))
+              if (v !== undefined) out.set(k, Array.isArray(v) ? v.join(", ") : v);
+            resolve(
+              new Response(status === 204 || status === 304 ? null : Buffer.concat(chunks), { status, headers: out }),
+            );
+          });
+        },
+      );
+      request.on("timeout", () => request.destroy(new TypeError("fetch failed: the reply URL timed out")));
+      request.on("error", reject);
+      init.signal?.addEventListener("abort", () => request.destroy(new TypeError("fetch aborted")));
+      if (body !== undefined) request.write(body);
+      request.end();
+    });
+  }) as typeof fetch;
 }

@@ -116,6 +116,8 @@ export interface DaemonHubOptions {
    * (DESIGN 4.6). Read again on every failed dial, so a local daemon restarted on another port is found again.
    */
   localDirect?: (daemonId: string) => string | undefined;
+  /** Every `hello` a paired daemon answers, on each (re)connect: Console checks the local daemon's isolation. */
+  onHello?: (daemonId: string, hello: ResultDataOf<"hello">) => void;
 }
 
 /**
@@ -236,6 +238,7 @@ export class DaemonHub {
       const hello = await this.#send(connection, { type: "hello", protocols: ["viewport.daemon/v1"] });
       connection.runners = hello.runners;
       connection.attempt = 0;
+      this.o.onHello?.(daemonId, hello);
       const sentAt = this.o.clock.now();
       const ping = await this.#send(connection, { type: "ping" });
       connection.skewMs = Date.parse(ping.at) - Math.round((sentAt + this.o.clock.now()) / 2);
