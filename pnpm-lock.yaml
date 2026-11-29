@@ -7,7 +7,7 @@ settings:
 overrides:
   '@viewportai/core': link:../core/ts
   '@viewportai/hitl': link:../hitl/ts
-  '@viewportai/daemon': link:../_work/m5/daemon
+  '@viewportai/daemon': link:../daemon
 
 importers:
 
@@ -26,8 +26,8 @@ importers:
         specifier: link:../../../core/ts
         version: link:../../../core/ts
       '@viewportai/daemon':
-        specifier: link:../../../_work/m5/daemon
-        version: link:../../../_work/m5/daemon
+        specifier: link:../../../daemon
+        version: link:../../../daemon
       '@viewportai/hitl':
         specifier: link:../../../hitl/ts
         version: link:../../../hitl/ts
@@ -41,8 +41,8 @@ importers:
         specifier: link:../../../core/ts
         version: link:../../../core/ts
       '@viewportai/daemon':
-        specifier: link:../../../_work/m5/daemon
-        version: link:../../../_work/m5/daemon
+        specifier: link:../../../daemon
+        version: link:../../../daemon
       '@viewportai/hitl':
         specifier: link:../../../hitl/ts
         version: link:../../../hitl/ts

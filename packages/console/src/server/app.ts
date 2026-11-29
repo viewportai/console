@@ -21,7 +21,7 @@ import { isoNow } from "../clock.js";
 import type { ConsoleServices } from "../console.js";
 import { ConsoleError, isConsoleError, isDaemonRefusal, toConsoleError } from "../errors.js";
 import type { InboxStatus } from "../inbox/item.js";
-import { installRoot } from "../install-root.js";
+import { cwdReachesRoots, installRoot, installTempRoot } from "../install-root.js";
 import { formatFingerprint, groupFingerprint } from "../pairing/keys.js";
 import { serveResultsFile } from "../sources/evals-files.js";
 import { CONSOLE_CHAIN } from "../sources/receipt-sources.js";
@@ -510,6 +510,17 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const tenant = typeof input.tenant === "string" ? input.tenant : undefined;
     if (p.tenants !== null && (tenant === undefined || !p.tenants.includes(tenant)))
       throw new ConsoleError("console.forbidden", "Start sessions for one of your tenants.");
+    // A session whose cwd is, holds or sits inside a folder of code Console runs (its checkout, node_modules, the
+    // linked sibling packages) could rewrite what Console runs on its next start: an agent writes anywhere under its
+    // cwd. Console cannot always tell a daemon on this machine from one elsewhere (a link-paired or relay-paired
+    // daemon, a restart without local pairing), so every cwd that resolves here is checked, whatever the daemon.
+    const reached = cwdReachesRoots(input.cwd, s.protectedRoots());
+    if (reached)
+      throw new ConsoleError(
+        "console.invalid_request",
+        `The session cwd ${input.cwd} is, contains or is inside ${reached}, which holds code Console runs: an agent there could change it. Start the session in a project folder outside it.`,
+        { details: { reason: "cwd_reaches_console_install", cwd: input.cwd, protected_root: reached } },
+      );
     const pick = [
       "runner",
       "cwd",
@@ -866,6 +877,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
     const daemons = s.registry.list();
     const plaintext = plaintextSecrets(s.db, s.home, s.identityVault);
     const install = installRoot();
+    const roots = s.protectedRoots();
     return c.json({
       home: s.home,
       auth_mode: s.auth.mode,
@@ -875,6 +887,7 @@ export function createApp(s: ConsoleServices): Hono<Env> {
       daemons_without_isolation: daemons.filter((d) => d.child_isolation === "none").map((d) => d.daemon_id),
       home_coverage: s.homeGuard.coverage(),
       install_root: install ?? null,
+      protected_roots: roots,
       install_protected: false,
       warnings: [
         ...(plaintext.length > 0
@@ -894,7 +907,15 @@ export function createApp(s: ConsoleServices): Hono<Env> {
               `${d.label ?? d.name ?? d.daemon_id} reports no child isolation: agents on that machine running as the same OS user can read the daemon's home and Console's key. Run agents as a separate OS user or in a container.`,
           ),
         ...(s.homeGuard.warning() ? [s.homeGuard.warning()!] : []),
-        ...(install ? [installWarning(install)] : []),
+        ...(roots.length > 0 ? [installWarning(roots)] : []),
+        ...roots.flatMap((root) => {
+          const temp = installTempRoot(root);
+          return temp
+            ? [
+                `${root} holds code Console runs and is inside ${temp}, a temp folder every sandboxed agent may write, whatever its working directory. Install or clone Console and its sibling packages somewhere else (a folder in your home that no session uses).`,
+              ]
+            : [];
+        }),
         ...(s.auth.mode === "tailscale" && s.config.auth.tailscale?.trust_serve_headers === true
           ? [
               "auth.tailscale.trust_serve_headers is on: any process on this machine that connects to Console over loopback can send Tailscale-User-Login and sign in as any user in console.yaml. Use it only on a host where no agents or other untrusted processes run; otherwise bind Console to the tailnet address and leave it off.",
@@ -914,8 +935,8 @@ export function createApp(s: ConsoleServices): Hono<Env> {
  * No daemon protects Console's code from agent writes yet (only its home from reads), so `doctor` always says where
  * the install is and what follows.
  */
-export const installWarning = (root: string): string =>
-  `Console's install (${root}) is not protected from agent writes: no daemon denies them yet. An agent whose session working directory contains it, or that can otherwise write it, can change Console's code, and Console runs that code on its next start. Keep Console's install outside every session's working directory (start sessions in a separate folder, never in Console's checkout).`;
+export const installWarning = (roots: readonly string[]): string =>
+  `Console's code is not protected from agent writes: no daemon denies them yet. It runs code from ${roots.join(", ")}. An agent whose session working directory is, contains or sits inside one of these, or that can otherwise write them, can change what Console runs on its next start. Keep them outside every session's working directory, including agents you run yourself (Console refuses such a session only when it starts it).`;
 
 const WEB_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

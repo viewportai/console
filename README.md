@@ -90,16 +90,16 @@ build tools require.
 Node 25 and later don't include corepack: run `npm install -g corepack` first, or install pnpm directly. (The
 build tools accept Node 22.18+, 24.11+ and 26+, not 25.)
 
-Console builds against its sibling packages from source. **The sibling repos (core, hitl, evals, daemon-ci) are
-private for now, so building from source currently needs read access to them.** Check out these side by side, each at the commit Console is tested with (the same pins
-as CI):
+Console builds against its sibling packages from source. Clone these side by side in one folder, each at the
+commit Console is tested with (the same pins as CI). All of them are part of Console's runtime: keep the folder out
+of every agent session's working directory, including a coding agent you run yourself, and out of temp folders.
 
 | Path | Repository | Commit |
 |---|---|---|
 | `console/` | viewportai/console | this checkout |
 | `core/` | viewportai/core | `bdfe65001e2f` |
 | `hitl/` | viewportai/hitl | `6beecb00a3ca` |
-| `_work/m5/daemon/` | viewportai/daemon-ci (the daemon's 0.32.0 rebuild) | `bdb12c0220d3` |
+| `daemon/` | viewportai/daemon (the daemon's 0.32.0 rebuild) | `bdb12c0220d3` |
 | `evals/` | viewportai/evals | `0553de7ed996` (the web UI links `evals/viewer`) |
 
 To move a pin: build the sibling at the new commit, run `make check` here, then update this table and the `ref:`
@@ -112,12 +112,12 @@ mkdir viewport && cd viewport
 git clone git@github.com:viewportai/console.git
 git clone git@github.com:viewportai/core.git && git -C core checkout bdfe65001e2f
 git clone git@github.com:viewportai/hitl.git && git -C hitl checkout 6beecb00a3ca
-git clone git@github.com:viewportai/daemon-ci.git _work/m5/daemon && git -C _work/m5/daemon checkout bdb12c0220d3
+git clone git@github.com:viewportai/daemon.git && git -C daemon checkout bdb12c0220d3
 git clone git@github.com:viewportai/evals.git && git -C evals checkout 0553de7ed996
 
 (cd core && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
 (cd hitl && corepack pnpm install --frozen-lockfile && corepack pnpm --dir ts run build)
-(cd _work/m5/daemon && corepack pnpm install --frozen-lockfile && make build)
+(cd daemon && corepack pnpm install --frozen-lockfile && make build)
 (cd evals && corepack pnpm install --frozen-lockfile && corepack pnpm --dir viewer run build)
 cd console && make setup && make build
 ```
@@ -134,7 +134,7 @@ From `console/`, after the build above:
 
 ```bash
 alias viewport-console="node $PWD/packages/console/dist/cli/bin.js"
-alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
+alias viewport-daemon="node $PWD/../daemon/dist/cli/bin.js"
 ```
 
 1. Look at the UI. The examples in steps 2 and 3 are self-contained (each starts its own Console), so this step is
@@ -229,7 +229,10 @@ alias viewport-daemon="node $PWD/../_work/m5/daemon/dist/cli/bin.js"
 5. Your own app: add a HITL source in Settings (in the session `serve` opened), and set the
    `VIEWPORT_HITL_CONSOLE_URL` it shows once. `viewport-console sources add hitl --name refunds --reply-url <your
    app>/hitl/console` does the same from the CLI in the default home, or in `~/vpc-try` while Console is stopped;
-   while it runs there, the CLI's token can only read and the command says so.
+   while it runs there, the CLI's token can only read and the command says so. With Console stopped, the URL it
+   prints uses the configured port (7071, or `port:` in `console.yaml`), not the one `--port 0` picked, and the CLI
+   says so: start Console on that port afterwards (`viewport-console serve --port 7071`), or add the source in
+   Settings while Console runs, which uses the running Console's URL.
 
 `make examples` runs every example, TypeScript and Python. It takes about 5 minutes on a first run, while uv sets up
 the Python environment, and much less after that.

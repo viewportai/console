@@ -1,6 +1,6 @@
 import { createTestSupervisor } from "@viewportai/daemon/testing";
 import { describe, expect, it } from "vitest";
-import { createTestConsole, until } from "../src/testing/index.js";
+import { createTestConsole, testSessionCwd, until } from "../src/testing/index.js";
 import { terminalRunner } from "../src/testing/transport-contract.js";
 
 /** SessionInfo.terminal (wire 3.6) reaches the API unchanged: the UI picks Terminal or pipe input from it. */
@@ -11,8 +11,8 @@ describe("SessionInfo.terminal through Console's API", () => {
       createTestSupervisor({ runners: [terminalRunner("pty", true), terminalRunner("pipe", false)], clock: tc.clock }),
     );
     const cam = await tc.as("cam", "controller");
-    const pty = await cam.sessions.start(daemon.daemon_id, { runner: "pty", cwd: "/tmp" });
-    const pipe = await cam.sessions.start(daemon.daemon_id, { runner: "pipe", cwd: "/tmp" });
+    const pty = await cam.sessions.start(daemon.daemon_id, { runner: "pty", cwd: testSessionCwd() });
+    const pipe = await cam.sessions.start(daemon.daemon_id, { runner: "pipe", cwd: testSessionCwd() });
     const terminal = async (id: string) =>
       (
         await until(async () => {

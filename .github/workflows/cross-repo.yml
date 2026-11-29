@@ -1,5 +1,5 @@
 name: cross-repo
-# Console against the newest core and hitl (their main branches), daemon-ci and evals at Console's pins: catches a
+# Console against the newest core and hitl (their main branches), the daemon and evals at Console's pins: catches a
 # sibling's main moving ahead of Console without blocking Console's own pull requests (ci.yml uses the pins).
 # Daily, and on demand.
 on:
@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  DAEMON_REPO: viewportai/daemon-ci # until go-public; flips to viewportai/daemon
 concurrency:
   group: cross-repo
   cancel-in-progress: true
@@ -23,7 +25,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: console }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        # core and hitl at main; daemon-ci and evals at Console's pins.
+        # core and hitl at main; the daemon and evals at Console's pins.
         with:
           repository: viewportai/core
           ref: main
@@ -35,13 +37,12 @@ jobs:
           ref: main
           path: hitl
           ssh-key: "${{ secrets.HITL_DEPLOY_KEY }}"
-      # The daemon's wire-v1 work (m5/refactor) is mirrored to the private viewportai/daemon-ci repo, branch main.
-      # The public viewportai/daemon repo still holds the old 0.31 package, so it must not be used here.
+      # The daemon's 0.32 rebuild, from the repo named once in DAEMON_REPO at the top.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: viewportai/daemon-ci
+          repository: ${{ env.DAEMON_REPO }}
           ref: bdb12c0220d3f541f92666f5c34e999eacac3ef1
-          path: _work/m5/daemon
+          path: daemon
           ssh-key: "${{ secrets.DAEMON_DEPLOY_KEY }}"
       # @viewportai/evals-viewer lives in the evals repo under viewer/ (on main, its default branch);
       # packages/web links it at ../evals/viewer.
@@ -63,7 +64,7 @@ jobs:
             console/pnpm-lock.yaml
             core/pnpm-lock.yaml
             hitl/pnpm-lock.yaml
-            _work/m5/daemon/pnpm-lock.yaml
+            daemon/pnpm-lock.yaml
             evals/pnpm-lock.yaml
       # The corepack bundled with Node 22.13 carries npm's old signing keys and rejects pnpm downloads
       # ("Cannot find matching keyid"). The daemon's and Console's make targets call `corepack pnpm`, so install a
@@ -77,9 +78,9 @@ jobs:
       - name: Build hitl's TS (link:../hitl/ts)
         run: pnpm install --frozen-lockfile && pnpm --dir ts run build
         working-directory: hitl
-      - name: Build the daemon (link:../_work/m5/daemon)
+      - name: Build the daemon (link:../daemon)
         run: pnpm install --frozen-lockfile && make build
-        working-directory: _work/m5/daemon
+        working-directory: daemon
       # The viewer is built before the web UI bundles it (make web-build checks its dist is not older than src).
       - name: Build the evals viewer (link:../../../evals/viewer)
         run: pnpm install --frozen-lockfile && pnpm --dir viewer run build

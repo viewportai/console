@@ -38,13 +38,26 @@ These are known and deliberate, or not fixed yet. Each says what to do about it.
   and only for a home that daemon knows: `~/.viewport/console`, `$VIEWPORT_CONSOLE_HOME` in that daemon's
   environment, or a home Console named when pairing with it locally. Use the default home, or
   `export VIEWPORT_CONSOLE_HOME=<dir>` for the daemon and Console both, and check `viewport-console doctor`.
-- **Console's code must not live where agents can write.** No daemon protects Console's install from agent writes
-  yet (only its home from reads). An agent whose session working directory contains Console's checkout or package,
-  or that can otherwise write it, can change `dist/` or `node_modules`, and Console runs that code on its next start
-  (and so does any CLI or Python environment you run from there). Keep Console's install outside every session's
-  working directory: start sessions in a separate folder, never in Console's checkout. Console reads its web UI into
-  memory at start, so such a write changes nothing served until a restart. `doctor` names the install and says it
-  is unprotected.
+- **Console's code must not live where agents can write.** No daemon protects Console's code from agent writes yet
+  (only its home from reads). Console runs code from its checkout (`dist/`, `node_modules`) and, from source, from
+  the sibling checkouts it links, each whole with its own `node_modules` (`core/`, `hitl/`, `daemon/`), and `make
+  build` bundles `evals/`'s viewer into the web UI. An agent whose session working directory is,
+  contains or sits inside any of them, or that can otherwise write them, can change what Console runs on its next
+  start (and what any CLI or Python environment you run from there does). Keep all of them outside every session's
+  working directory: start sessions in a separate folder. Temp folders (the OS temp dir, `/tmp`, `/private/tmp`,
+  `/var/folders`) count as agent-writable whatever the cwd, since the daemon lets every agent write them: never
+  install or clone Console or its siblings there. Console refuses to start a session, on any daemon, whose cwd
+  reaches one of those folders (`cwd_reaches_console_install`): it compares by device and inode, so symbolic links
+  and a case-insensitive volume change nothing, and it checks every daemon because it cannot always tell one on
+  this machine from one elsewhere (a daemon on another machine whose cwd also exists here and reaches them is
+  refused too). It reads its web UI into memory at start, so a write changes nothing served until a restart, and
+  `doctor` lists every protected folder and flags one inside a temp folder. Console cannot see a session started
+  on the daemon directly, or a coding agent you run yourself in `core/` or `console/`: keep those out of these
+  folders too.
+- **Control on a daemon is running commands as you.** A person or token with `control` can start a session that
+  runs commands as your OS user, sandboxed by the daemon, in a working folder of their choosing; Console refuses a
+  folder that is, contains or sits inside code Console runs. Everything else the daemon lets an agent write is
+  theirs to change. Grant `control` only to people and bots you trust that far.
 - **Only the default home is hidden from every daemon.** Each daemon hides the homes it knows; another daemon on
   the same machine, started without the export, hides only `~/.viewport/console`. Its agents can read a Console home
   anywhere else: the CLI token and Console's keys (identity, review key) unless `VIEWPORT_CONSOLE_ENCRYPTION_KEY`

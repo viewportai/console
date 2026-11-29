@@ -1,6 +1,6 @@
 import { createTestSupervisor, exit, fakeRunner, waitForInput } from "@viewportai/daemon/testing";
 import { describe, expect, it } from "vitest";
-import { createTestConsole, until } from "../src/testing/index.js";
+import { createTestConsole, testSessionCwd, until } from "../src/testing/index.js";
 
 describe("input is sent once per request id", () => {
   it("dedupes a repeat, refuses a retry whose outcome is unknown, and allows a retry after a daemon error", async () => {
@@ -8,7 +8,7 @@ describe("input is sent once per request id", () => {
     const runner = fakeRunner("chat", [waitForInput(), waitForInput(), waitForInput(), waitForInput(), exit(0)]);
     const daemon = await tc.pairDaemon(createTestSupervisor({ runners: [runner], clock: tc.clock }));
     const cam = await tc.as("cam", "controller");
-    const session = await cam.sessions.start(daemon.daemon_id, { runner: "chat", cwd: "/tmp" });
+    const session = await cam.sessions.start(daemon.daemon_id, { runner: "chat", cwd: testSessionCwd() });
     await until(
       async () =>
         (await cam.sessions.get(daemon.daemon_id, session.id)).session.status === "waiting_input" || undefined,

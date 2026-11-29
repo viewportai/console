@@ -11,7 +11,7 @@ import { standardWebhookHeaders } from "@viewportai/hitl/crypto";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import type { ConsoleApiError } from "../src/client/index.js";
-import { createTestConsole, TEST_CONSOLE_URL, until } from "../src/testing/index.js";
+import { createTestConsole, TEST_CONSOLE_URL, testSessionCwd, until } from "../src/testing/index.js";
 import "../src/testing/vitest.js";
 
 const runners = () => [
@@ -213,10 +213,12 @@ describe("roles, scopes and the peer role (DESIGN 3.5)", () => {
     const viewer = await tc.as("vic", "viewer");
     const controller = await tc.as("cam", "controller");
     const reader = await tc.token("reader", ["read", "control"]);
-    await expect(viewer.sessions.start(daemon.daemon_id, { runner: "chat", cwd: "/tmp" })).rejects.toMatchObject({
+    await expect(
+      viewer.sessions.start(daemon.daemon_id, { runner: "chat", cwd: testSessionCwd() }),
+    ).rejects.toMatchObject({
       code: "console.forbidden",
     });
-    const started = await controller.sessions.start(daemon.daemon_id, { runner: "agent", cwd: "/tmp" });
+    const started = await controller.sessions.start(daemon.daemon_id, { runner: "agent", cwd: testSessionCwd() });
     await expect(tc.inbox).toHaveItem({ session: { session_id: started.id } });
     const item = (await reader.inbox.first())!;
     await expect(item.approve()).rejects.toMatchObject({ code: "console.forbidden", details: { needs: "approve" } });
@@ -228,7 +230,9 @@ describe("roles, scopes and the peer role (DESIGN 3.5)", () => {
 
     const viewerPaired = await tc.pairDaemon(createTestSupervisor({ runners: runners() }), { role: "viewer" });
     const admin = await tc.as("ada", "admin");
-    await expect(admin.sessions.start(viewerPaired.daemon_id, { runner: "chat", cwd: "/tmp" })).rejects.toMatchObject({
+    await expect(
+      admin.sessions.start(viewerPaired.daemon_id, { runner: "chat", cwd: testSessionCwd() }),
+    ).rejects.toMatchObject({
       code: "console.forbidden",
       details: { peer_role: "viewer" },
     });
@@ -243,13 +247,13 @@ describe("sessions over the API (DESIGN 5)", () => {
     const cam = await tc.as("cam", "controller");
     const session = await cam.sessions.start(daemon.daemon_id, {
       runner: "chat",
-      cwd: "/tmp",
+      cwd: testSessionCwd(),
       idempotency_key: "k1",
       tenant: "acme",
     });
     const again = await cam.sessions.start(daemon.daemon_id, {
       runner: "chat",
-      cwd: "/tmp",
+      cwd: testSessionCwd(),
       idempotency_key: "k1",
       tenant: "acme",
     });
@@ -284,7 +288,7 @@ describe("sessions over the API (DESIGN 5)", () => {
     });
     await expect(
       cam.request("POST", `/api/v1/daemons/${daemon.daemon_id}/sessions`, {
-        body: { runner: "chat", cwd: "/tmp", idempotency_key: "z", env: { A: "1" } },
+        body: { runner: "chat", cwd: testSessionCwd(), idempotency_key: "z", env: { A: "1" } },
       }),
     ).rejects.toMatchObject({ code: "console.invalid_request" });
   });

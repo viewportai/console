@@ -22,7 +22,7 @@ node-version:
 	@node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22||(a===22&&b<13)) { console.error("Node "+process.versions.node+" is too old: Console needs >= 22.13 (node:sqlite). Use the version in .nvmrc."); process.exit(1) }'
 
 setup: node-version
-	$(PNPM) install
+	$(PNPM) install --frozen-lockfile
 
 fix:
 	$(PNPM) exec biome check --write .

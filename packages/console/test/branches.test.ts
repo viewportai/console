@@ -14,7 +14,7 @@ import { standardWebhookHeaders } from "@viewportai/hitl/crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createConsole } from "../src/console.js";
 import { memoryVault } from "../src/store/identity.js";
-import { createTestConsole, TEST_CONSOLE_URL, type TestConsole, until } from "../src/testing/index.js";
+import { createTestConsole, TEST_CONSOLE_URL, type TestConsole, testSessionCwd, until } from "../src/testing/index.js";
 import "../src/testing/vitest.js";
 
 const made: string[] = [];
@@ -195,7 +195,7 @@ describe("API parameters and branches", () => {
     const admin = await tc.as("ada", "admin");
     const s1 = await admin.sessions.start(daemon.daemon_id, {
       runner: "chat",
-      cwd: "/tmp",
+      cwd: testSessionCwd(),
       tenant: "acme",
       name: "first",
     });
@@ -231,7 +231,9 @@ describe("API parameters and branches", () => {
       admin.request("POST", `/api/v1/daemons/${daemon.daemon_id}/sessions`, { body: { idempotency_key: "k" } }),
     ).rejects.toMatchObject({ code: "console.invalid_request" });
     await expect(
-      admin.request("POST", `/api/v1/daemons/${daemon.daemon_id}/sessions`, { body: { runner: "chat", cwd: "/tmp" } }),
+      admin.request("POST", `/api/v1/daemons/${daemon.daemon_id}/sessions`, {
+        body: { runner: "chat", cwd: testSessionCwd() },
+      }),
     ).rejects.toMatchObject({ code: "console.invalid_request" });
     expect(
       (await admin.sessions.events(daemon.daemon_id, s1.id, { after_seq: 0, limit: 2 })).events.length,

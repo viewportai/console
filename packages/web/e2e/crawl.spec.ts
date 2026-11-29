@@ -292,7 +292,9 @@ test("start a session: the form, runner choice, and the new session", async ({ p
   await expect(page).toHaveURL(/\/sessions\/new/);
   await page.getByLabel("Daemon", { exact: true }).selectOption({ label: "build-box" });
   await page.getByLabel("Runner").selectOption({ label: "npm-lint" });
-  await page.getByLabel("Working directory on the daemon's machine").fill("/tmp");
+  // The fixture's project folder: never /tmp, which may hold Console's own checkout (Console refuses that cwd).
+  const { project_dir } = await control<{ project_dir: string }>("/state");
+  await page.getByLabel("Working directory on the daemon's machine").fill(project_dir);
   await page.getByLabel("Prompt").fill("lint the repo");
   await page.getByLabel("Name (optional)").fill("crawl lint");
   await page.getByLabel("Tenant (optional)").fill("acme");

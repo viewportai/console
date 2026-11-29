@@ -7,4 +7,4 @@ onlyBuiltDependencies:
 overrides:
   "@viewportai/core": "link:../core/ts"
   "@viewportai/hitl": "link:../hitl/ts"
-  "@viewportai/daemon": "link:../_work/m5/daemon"
+  "@viewportai/daemon": "link:../daemon"

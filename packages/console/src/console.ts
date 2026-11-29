@@ -27,6 +27,7 @@ import type { DaemonNetwork } from "./daemons/transport.js";
 import { ConsoleError } from "./errors.js";
 import { type IdGenerator, ulidIds } from "./ids.js";
 import { Inbox } from "./inbox/inbox.js";
+import { protectedRoots } from "./install-root.js";
 import { ConsoleChain } from "./receipts/chain.js";
 import { createApp } from "./server/app.js";
 import { type Listening, listen } from "./server/listen.js";
@@ -83,6 +84,8 @@ export interface ConsoleOptions {
   tailscale?: TailscaleLocalApi;
   /** This machine's own addresses, for the Tailscale proof (tests); else every interface's. */
   localAddresses?: () => Iterable<string>;
+  /** Folders of code Console runs (tests); else derived from what the running module resolves. */
+  protectedRoots?: readonly string[];
   cloudflareKeys?: JWTVerifyGetKey;
   /** The header proxy secret; default env `VIEWPORT_CONSOLE_PROXY_SECRET`. */
   proxySecret?: string;
@@ -118,6 +121,8 @@ export interface ConsoleServices {
   inbox: Inbox;
   hooks: HitlHooks;
   origins: Origins;
+  /** Folders holding code Console runs (install-root.ts), computed once; no session may start in or around them. */
+  protectedRoots: () => readonly string[];
   /** The built web UI, read into memory at start (never read from disk per request). */
   web: WebBundle | undefined;
   /** Whether the local daemon hides this home from its agents (DESIGN 11 row 1). */
@@ -246,6 +251,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       });
     // The web UI is read once, now: a later write to dist/web (by anything that can write Console's install)
     // changes nothing served until a restart.
+    let roots: readonly string[] | undefined;
     const webRootPath = options.webRoot === false ? undefined : (options.webRoot ?? defaultWebRoot());
     const webBundle =
       webRootPath && fs.existsSync(path.join(webRootPath, "index.html")) ? loadWebBundle(webRootPath) : undefined;
@@ -367,6 +373,7 @@ export async function createConsole(options: ConsoleOptions = {}): Promise<Conso
       origins,
       homeGuard,
       web: webBundle,
+      protectedRoots: () => (roots ??= options.protectedRoots ?? protectedRoots()),
       system: tokenPrincipal("app", ["read", "control", "approve", "admin"], null),
     };
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTestConsole, TEST_CONSOLE_URL } from "../src/testing/index.js";
+import { createTestConsole, TEST_CONSOLE_URL, testSessionCwd } from "../src/testing/index.js";
 
 describe("roles never grant scopes the caller lacks", () => {
   it("an approve-less admin token cannot make anyone a controller or admin (header proxy mode)", async () => {
@@ -153,7 +153,7 @@ describe("source config, request ids, sign-in limits and proxy users", () => {
     const runner = fakeRunner("chat", [waitForInput(), waitForInput(), exit(0)]);
     const daemon = await tc.pairDaemon(createTestSupervisor({ runners: [runner], clock: tc.clock }));
     const cam = await tc.as("cam", "controller");
-    const session = await cam.sessions.start(daemon.daemon_id, { runner: "chat", cwd: "/tmp" });
+    const session = await cam.sessions.start(daemon.daemon_id, { runner: "chat", cwd: testSessionCwd() });
     await until(
       async () =>
         (await cam.sessions.get(daemon.daemon_id, session.id)).session.status === "waiting_input" || undefined,

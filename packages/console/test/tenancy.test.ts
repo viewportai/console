@@ -8,7 +8,7 @@ import { ReceiptLog } from "@viewportai/hitl";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { ConsoleClient } from "../src/client/index.js";
-import { createTestConsole, until } from "../src/testing/index.js";
+import { createTestConsole, testSessionCwd, until } from "../src/testing/index.js";
 import "../src/testing/vitest.js";
 
 const made: string[] = [];
@@ -107,13 +107,17 @@ describe("tenant isolation over every endpoint", () => {
       expect((await client.receipts.list()).every((r) => r.tenant === "acme")).toBe(true);
       expect((await client.sources.verify("console")).chains.map((c) => c.chain)).toEqual(["acme"]);
     }
-    await expect(acme.sessions.start(dId, { runner: "gated", cwd: "/tmp" })).rejects.toMatchObject({
+    await expect(acme.sessions.start(dId, { runner: "gated", cwd: testSessionCwd() })).rejects.toMatchObject({
       code: "console.forbidden",
     });
-    await expect(acme.sessions.start(dId, { runner: "gated", cwd: "/tmp", tenant: "globex" })).rejects.toMatchObject({
+    await expect(
+      acme.sessions.start(dId, { runner: "gated", cwd: testSessionCwd(), tenant: "globex" }),
+    ).rejects.toMatchObject({
       code: "console.forbidden",
     });
-    expect((await acme.sessions.start(dId, { runner: "gated", cwd: "/tmp", tenant: "acme" })).tenant).toBe("acme");
+    expect((await acme.sessions.start(dId, { runner: "gated", cwd: testSessionCwd(), tenant: "acme" })).tenant).toBe(
+      "acme",
+    );
 
     // Live topics: the inbox topic and session topics are scoped the same way.
     const listening = await tc.app.listen({ host: "127.0.0.1", port: 0 });
